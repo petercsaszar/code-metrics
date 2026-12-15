@@ -1,13 +1,25 @@
 # CHECKPOINT — resume here
 
-Last updated: 2026-12-15 · Branch `claude/peaceful-allen-9ozqix` @ `f1de9ce` + uncommitted `docs/research/*`.
+Last updated: 2026-12-15 (end of Phase 2) · Branch `claude/peaceful-allen-9ozqix` (Phase 1 docs pushed; Phase 2 docs/experiments uncommitted until you say so).
 
 ## Done
 - [x] Phase 1 — repo/environment audit (read-only). Details: `RESEARCH_AUDIT.md` (§1 architecture & data flow, §3 environment, §4 config/effective thresholds, §5 failure recording, §6 paper-vs-HEAD, §7 findings F1–F13, §8 carried hypotheses).
 - [x] Previous paper read (`ICAI2026-pp81-95.pdf`; Table 1 thresholds confirmed: student 2/2/4/0.5/65/6/15 for Bumpy/FPC/LCOM4/LCOM5/MI/CC/Coupling).
-- Not done on purpose: build, tests, any execution, any code change (Phase 7/8).
+- [x] Phase 2 — metric correctness audit. Results: `METRIC_VALIDATION.md` (findings M1–M12, verdict per metric, hand-derived regression-test spec, open decisions). Evidence: runnable experiments in `phase2_experiments/` + `expected_output_f1de9ce.txt` (49 experiments, real analyzers, synthetic code).
+- Baseline run (early Phase 7 item): `dotnet test` = 80 passed / 0 failed / 0 skipped; warnings RS1030 x2, RS2000 x7. .NET SDK 8.0.134 was installed in the *sandbox* via apt (not part of the repo).
+- Still not done on purpose: any analyzer/threshold/pipeline code change, Python pipeline execution, pilot (Phase 8).
 
-## Verified headline results
+## Phase 2 headline results (see METRIC_VALIDATION.md)
+1. LCOM4 depends on method declaration order (call edges one-way): same code gives 1, 2 or 3 components (EXP-1) — P0.
+2. Records/record structs: compiler-synthesised methods become isolated LCOM4 components (7-8) and inflate LCOM5 — P0.
+3. Partial types: if the "canonical" part (ordinal path order) is generated, the type is never analysed; coupling ignores code in non-canonical parts (3 vs 0) — P0.
+4. Bumpy Road = custom heuristic; formatting-sensitive (one-line packing 0.21 -> 0.05), blind to nesting in lock/using/lambda/local functions, zero scores never emitted, saturates at 10; paper's thresholds were on a different scale — P0 decision.
+5. MI formula/LOC/Halstead verified by hand; threshold 65 applied on the normalised 0-100 scale flags ordinary 9-statement methods (62.7) — P0 interpretation.
+6. CC: switch statement default excluded but switch-expression discard counted (3 vs 4); patterns and/or, when-guards, ??= uncounted; expression-bodied properties/indexers/operators/destructors not analysed at all.
+7. Class coupling counts all BCL/framework types and unresolved types; FPC ignores primary-constructor/indexer/operator parameters; LCOM5 can reach 2.0; small-class guard (k>=2,l>=1) does not prevent 1.0.
+8. Test suite: 80 pass but written with the fixes (same commit), single-path-less helper, MI test copies the formula; no tests for the above.
+
+## Verified headline results (Phase 1)
 1. LCOM4 parse regression (F2, Critical) — regex test: only LCOM4 message fails to match.
 2. Threshold sets conflict: C# `appsettings.json` 2/4/4/0.5/65/6/15 vs Python filter 5/4/7/0.3/65/5/21; C# FPC class default 2 ≠ file 4; Python only tightens (F3).
 3. Paper's CC/MI/Coupling very probably came from Microsoft `Metrics.exe`; HEAD values are not comparable (F1).
@@ -17,12 +29,12 @@ Last updated: 2026-12-15 · Branch `claude/peaceful-allen-9ozqix` @ `f1de9ce` + 
 - OPEN-1: Which commit/date/binary did the 4 instructors run? (repo has no tags.) Which commit produced the paper's figures?
 - OPEN-2: Confirm the paper's CC/MI/class-coupling came from Microsoft.CodeAnalysis.Metrics (`Metrics.exe`).
 - OPEN-3: Which GitLab instance/group(s) and semesters are in scope? Where can the pilot run (laptop / university server with .NET SDK + Docker + GitLab access)? The cloud sandbox cannot reach GitLab or install .NET.
-- OPEN-4: Is the `f31c4a2` "correct metric bugs" commit the baseline you consider already-fixed, or should its diff be re-audited from scratch? (Planned: re-audit.)
+- OPEN-4 (answered by audit): `f31c4a2` fixed some issues but introduced the LCOM4 message change, records/ctor/accessor scope and shipped tests written with the fixes; treated as untrusted baseline.
 - OPEN-5: May I commit/push `docs/research/` to `claude/peaceful-allen-9ozqix`? (Nothing pushed so far.)
 
-## Next (Phase 2 — needs your approval; ~metric correctness audit)
-Order by research risk: (1) read `f31c4a2` diff + MetricsHelper.cs; (2) LCOM4 edge direction, LCOM5 formula/range, partial-class coupling; (3) Bumpy Road region/normalisation; (4) CC/MI/Halstead definitions & comparator semantics; (5) check each against existing tests and write synthetic hand-computed cases (design only; implementation after approval). Output → `METRIC_VALIDATION.md`.
-Then: Phase 3 (`THRESHOLD_ANALYSIS.md`), Phase 4 (`DATA_INTEGRITY.md`), … per the brief; stop after each.
+## Next — Phase 3 (threshold calibration & configuration audit; needs your approval)
+Plan: (1) quantify F2/F3/F11 on synthetic XML (Python parse, filtering, `10+threshold`, Kneedle direction for MI) using fixtures, no GitLab needed; (2) confirm C# comparator per metric (all strict `>` / `<` except Python Bumpy `>=`); (3) show effect of 2-decimal rounding and zero-truncation on sweeps; (4) propose calibration protocol (percentiles/MAD/sensitivity, project-level hold-out) without choosing thresholds. Output -> `THRESHOLD_ANALYSIS.md`. Then Phase 4 (`DATA_INTEGRITY.md`), per the brief; stop after each.
+**Decisions needed before any code change** (METRIC_VALIDATION.md §6): Bumpy status, MI threshold scale, coupling variants, LCOM5 small-class policy, FPC scope, and whether to fix M1/M2/M3 now (changes metric values -> new analyzer commit before data collection).
 
 ## Draft priority map (provisional, from Phase 1 only)
 - P0: F2 LCOM4 parse; F3 single threshold source + record thresholds in output; F4 compilation-health flag/exit semantics; F5 denominators + stable entity IDs (structured export of **all** metric values); F7 resume semantics; F8 milestone selection checks; F10 manifest/pinning; F11 calibration dataset & Kneedle parameters.
