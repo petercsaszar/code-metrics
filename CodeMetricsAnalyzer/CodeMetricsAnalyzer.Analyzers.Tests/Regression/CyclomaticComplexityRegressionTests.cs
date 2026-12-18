@@ -1,0 +1,42 @@
+using CodeMetricsAnalyzer.Analyzers.Configurations;
+using CodeMetricsAnalyzer.Analyzers.Diagnostics;
+using CodeMetricsAnalyzer.Analyzers.Tests.Helpers;
+using Xunit;
+
+namespace CodeMetricsAnalyzer.Analyzers.Tests.Regression;
+
+/// <summary>
+/// Regression tests for the Cyclomatic Complexity counting inconsistency (METRIC_VALIDATION.md M7).
+/// The analyser's documented convention (commit f31c4a2) is: 1 + number of decision points, where the
+/// catch-all branch of a multi-way selection (switch `default`) is NOT a decision point.
+/// A switch expression's unguarded discard arm is the same catch-all branch and must follow the same convention.
+/// </summary>
+public class CyclomaticComplexityRegressionTests
+{
+    private static CyclomaticComplexityAnalyzer Analyzer() => new(new AnalyzerConfiguration
+    { CyclomaticComplexityAnalysis = new CyclomaticComplexityAnalysisConfiguration { MaximumComplexity = 0 } });
+
+    private static async Task<double> CcAsync(string method)
+    {
+        var source = "using System; class K { " + method + " }";
+        var d = (await RoslynTestHelper.GetAnalyzerDiagnosticsAsync(source, Analyzer()))
+            .Where(x => x.Id == DiagnosticIdentifiers.CyclomaticComplexity).ToList();
+        return RoslynTestHelper.MetricValue(Assert.Single(d));
+    }
+
+    [Theory]
+    // switch statement: 1 + case 1 + case 2 (default not counted) = 3
+    [InlineData("int M(int x) { switch (x) { case 1: return 1; case 2: return 2; default: return 0; } }", 3)]
+    // switch expression, same shape: 1 + arm 1 + arm 2 (discard arm not counted) = 3
+    [InlineData("int M(int x) => x switch { 1 => 1, 2 => 2, _ => 0 };", 3)]
+    // statement-form discard label is the same catch-all as default: 1 + case 1 = 2
+    [InlineData("int M(int x) { switch (x) { case 1: return 1; case _: return 0; } }", 2)]
+    // a GUARDED discard arm is a real decision point: 1 + arm 1 + (_ when x > 5) = 3 ; final `_` not counted
+    [InlineData("int M(int x) => x switch { 1 => 1, _ when x > 5 => 2, _ => 0 };", 3)]
+    // `var` pattern without guard is also an unconditional catch-all: 1 + arm 1 = 2
+    [InlineData("int M(int x) => x switch { 1 => 1, var other => 0 };", 2)]
+    public async Task CatchAllBranch_IsNotADecisionPoint_InAnySwitchForm(string method, int expected)
+    {
+        Assert.Equal(expected, await CcAsync(method));
+    }
+}

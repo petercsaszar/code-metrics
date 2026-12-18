@@ -58,4 +58,38 @@ internal static class RoslynTestHelper
             ImmutableArray.Create(analyzer));
         return await compilationWithAnalyzers.GetAnalyzerDiagnosticsAsync();
     }
+
+    /// <summary>
+    /// Multi-file variant: every file gets an explicit path so that partial types,
+    /// generated-code naming rules and path-dependent behaviour can be exercised.
+    /// </summary>
+    public static async Task<ImmutableArray<Diagnostic>> GetAnalyzerDiagnosticsAsync(
+        IReadOnlyList<(string Path, string Source)> files,
+        DiagnosticAnalyzer analyzer)
+    {
+        var trees = files
+            .Select(f => CSharpSyntaxTree.ParseText(f.Source, path: f.Path))
+            .ToArray();
+        var compilation = CSharpCompilation.Create(
+            "TestAssembly",
+            trees,
+            CommonReferences,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        var compilationWithAnalyzers = compilation.WithAnalyzers(ImmutableArray.Create(analyzer));
+        return await compilationWithAnalyzers.GetAnalyzerDiagnosticsAsync();
+    }
+
+    /// <summary>
+    /// Extracts the numeric metric value from a diagnostic message such as
+    /// "... (6 components)", "... (0.75)" or "... value (12)".
+    /// </summary>
+    public static double MetricValue(Diagnostic diagnostic)
+    {
+        var match = System.Text.RegularExpressions.Regex.Match(
+            diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture),
+            @"\((-?\d+(?:\.\d+)?)(?: components)?\)");
+        if (!match.Success)
+            throw new InvalidOperationException("No metric value in: " + diagnostic.GetMessage());
+        return double.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+    }
 }
