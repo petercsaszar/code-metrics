@@ -10,6 +10,7 @@ they can be unit-tested without a GitLab ``config.yml`` or GitPython.
 ``method_analyzer`` re-exports every name below, so existing imports keep working.
 """
 
+import json
 import logging
 import os
 import re
@@ -147,33 +148,34 @@ def parse_xml_output(xml_path: str) -> list[dict]:
 # ---------------------------------------------------------------------------
 # Thresholds Configuration
 # ---------------------------------------------------------------------------
-THRESHOLDS = {
-    "BumpyRoadAnalysis": {
-        "BumpynessThreshold": 5
-    },
-    "FunctionParameterCountAnalysis": {
-        "ParameterCountThreshold": 4
-    },
-    "LCOM5Analysis": {
-        "CohesionThreshold": 0.3,
-        "MinimumMethodCount": 2,
-        "MinimumFieldCount": 1
-    },
-    "LCOM4Analysis": {
-        "CohesionThreshold": 7,
-        "MinimumMethodCount": 2,
-        "MinimumFieldCount": 1
-    },
-    "MaintainabilityIndexAnalysis": {
-        "MinimumMaintainabilityIndex": 65
-    },
-    "CyclomaticComplexityAnalysis": {
-        "MaximumComplexity": 5
-    },
-    "ClassCouplingAnalysis": {
-        "MaximumClassCoupling": 21
-    }
-}
+# Single authoritative threshold configuration: the analyzer's own appsettings.json. The Python pipeline no longer
+# carries a divergent copy (the former literals 5/4/0.3/7/65/5/21 differed from the analyzer's 2/4/0.5/4/65/6/15).
+# Since analyzer 1.1.0 every XML/JSON export embeds the configuration that was actually applied and that is what
+# filtering uses; this file is only the fallback for legacy XML without an embedded <Configuration>.
+AUTHORITATIVE_APPSETTINGS = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "CodeMetricsAnalyzer", "CodeMetricsAnalyzer", "appsettings.json")
+
+
+class ThresholdConfigError(RuntimeError):
+    """No authoritative threshold configuration is available (refuses to guess)."""
+
+
+def load_authoritative_thresholds(path: str | None = None) -> dict:
+    path = path or os.environ.get("CMA_APPSETTINGS") or AUTHORITATIVE_APPSETTINGS
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ThresholdConfigError(
+            f"no <Configuration> in the analyzer output and cannot read {path}: {exc}. "
+            "Re-run with analyzer >= 1.1.0 or set CMA_APPSETTINGS to the appsettings.json used for the run.") from exc
+
+
+try:
+    THRESHOLDS = load_authoritative_thresholds()
+except ThresholdConfigError:
+    THRESHOLDS = None   # filtering legacy XML then raises instead of silently using other numbers
 
 # Diagnostics emitted by CodeMetricsAnalyzer (see DiagnosticIdentifiers.cs)
 KNOWN_DIAGNOSTIC_IDS = frozenset(f"CMA000{i}" for i in range(1, 8))
@@ -223,7 +225,7 @@ def _passes_threshold(diagnostic: dict, thresholds: dict | None = None) -> bool:
     value > threshold (Maintainability Index: value < threshold).
     """
     if thresholds is None:
-        thresholds = THRESHOLDS
+        thresholds = THRESHOLDS if THRESHOLDS is not None else load_authoritative_thresholds()
     metric_name = diagnostic.get("metric_name")
     metric_value = diagnostic.get("metric_value")
     diagnostic_id = diagnostic.get("diagnostic_id")

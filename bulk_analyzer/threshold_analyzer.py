@@ -1,3 +1,15 @@
+"""
+DEPRECATED (analyzer 1.2.0) - use ``python -m bulk_analyzer.offline_calibration`` instead.
+
+Known defects of this legacy sweep, kept for reproducibility of earlier results only (see docs/research/THRESHOLD_ANALYSIS.md):
+  * it re-runs the analyzer with "extreme" thresholds (> 0), so zero values, size-excluded classes and non-applicable
+    entities never enter the distribution, and it analyzes whichever commit is checked out, not the milestone snapshots;
+  * Class Coupling is counted as ``v > 10 + threshold`` (undocumented, introduced in 7a98f16): the x-axis of the sweep is
+    therefore shifted by 10 relative to the analyzer's real threshold;
+  * Bumpy Road is counted with ``>=`` while the analyzer reports ``>``;
+  * the companion notebook searches a (convex, decreasing) knee for every metric, including Maintainability Index whose
+    violation count INCREASES with the threshold.
+"""
 import json
 import os
 import shutil

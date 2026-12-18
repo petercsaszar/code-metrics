@@ -151,5 +151,16 @@ class EntityCountingTests(unittest.TestCase):
         self.assertEqual(dp._count_methods_and_classes(records), (1, 1))
 
 
+class AuthoritativeThresholds(unittest.TestCase):
+    def test_python_default_thresholds_are_exactly_the_analyzer_appsettings(self):
+        import json
+        with open(dp.AUTHORITATIVE_APPSETTINGS, encoding="utf-8") as fh:
+            self.assertEqual(dp.THRESHOLDS, json.load(fh))
+
+    def test_missing_configuration_is_an_error_not_a_silent_default(self):
+        with self.assertRaises(dp.ThresholdConfigError):
+            dp.load_authoritative_thresholds("/nonexistent/appsettings.json")
+
+
 if __name__ == "__main__":
     unittest.main()
