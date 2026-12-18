@@ -8,6 +8,7 @@ using CodeMetricsAnalyzer.Analyzers.Diagnostics;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Text;
 
 namespace CodeMetricsAnalyzer.Analyzers
 {
@@ -129,6 +130,34 @@ namespace CodeMetricsAnalyzer.Analyzers
                         CollectStatements(tryStatement.Finally.Block, currentDepth + 1, result);
                     break;
 
+                // Block-structured statements that are not branches or loops (using, lock, checked,
+                // unsafe, fixed, labeled) add no nesting of their own, exactly like a plain block:
+                // wrapping statements in them must not change their depth. Previously they fell into
+                // the default branch below and everything inside them was invisible to the metric.
+                case UsingStatementSyntax usingStatement:
+                    CollectStatements(usingStatement.Statement, currentDepth, result);
+                    break;
+
+                case LockStatementSyntax lockStatement:
+                    CollectStatements(lockStatement.Statement, currentDepth, result);
+                    break;
+
+                case CheckedStatementSyntax checkedStatement:
+                    CollectStatements(checkedStatement.Block, currentDepth, result);
+                    break;
+
+                case UnsafeStatementSyntax unsafeStatement:
+                    CollectStatements(unsafeStatement.Block, currentDepth, result);
+                    break;
+
+                case FixedStatementSyntax fixedStatement:
+                    CollectStatements(fixedStatement.Statement, currentDepth, result);
+                    break;
+
+                case LabeledStatementSyntax labeledStatement:
+                    CollectStatements(labeledStatement.Statement, currentDepth, result);
+                    break;
+
                 default:
                     AddStatement(result, statement, currentDepth, isControl: false, startsBumpCandidate: false);
                     break;
@@ -142,84 +171,43 @@ namespace CodeMetricsAnalyzer.Analyzers
             bool isControl,
             bool startsBumpCandidate)
         {
-            var span = statement.SyntaxTree.GetLineSpan(statement.Span);
-            int startLine = span.StartLinePosition.Line;
-            int endLine = span.EndLinePosition.Line;
-
             result.Add(new StatementEntry(
                 statement,
                 depth,
                 isControl,
                 startsBumpCandidate,
-                startLine,
-                endLine));
+                statement.Span));
         }
 
+        /// <summary>
+        /// Regions are defined on the syntax tree, not on source lines, so the score does not depend on how
+        /// statements are laid out. A region is an outermost control statement with depth >= 2 (an "anchor")
+        /// together with every statement inside it whose depth is >= 2. Syntax spans either nest or are
+        /// disjoint, so anchors nested in an earlier anchor already belong to its region (this replaces the
+        /// former line-overlap merging) and sibling regions are never merged by sharing a source line.
+        /// </summary>
         private static List<BumpRegion> DetectBumps(List<StatementEntry> statements)
         {
-            var ordered = statements
-                .OrderBy(s => s.StartLine)
-                .ThenBy(s => s.EndLine)
+            var anchors = statements
+                .Where(s => s.StartsBumpCandidate && s.Depth >= MinimumBumpDepth)
+                .OrderBy(s => s.Span.Start)
+                .ThenByDescending(s => s.Span.End)
                 .ToList();
 
             var bumps = new List<BumpRegion>();
 
-            foreach (var anchor in ordered.Where(s => s.StartsBumpCandidate && s.Depth >= MinimumBumpDepth))
+            foreach (var anchor in anchors)
             {
-                var bump = CreateBumpFromAnchor(anchor, ordered);
-                if (bump == null)
+                if (bumps.Any(b => b.Span.Contains(anchor.Span)))
                     continue;
 
-                // FIX: scan all existing bumps for overlap, not just the last one.
-                // The previous check only compared against bumps[bumps.Count - 1],
-                // which could miss overlaps with earlier regions when a bump's anchor
-                // has a large EndLine that spans multiple subsequent anchors.
-                var overlapping = bumps.FirstOrDefault(
-                    b => bump.StartLine <= b.EndLine && bump.EndLine >= b.StartLine);
-
-                if (overlapping != null)
-                    MergeInto(overlapping, bump);
-                else
-                    bumps.Add(bump);
+                var bump = new BumpRegion(anchor.Span);
+                bump.Statements.AddRange(statements.Where(s =>
+                    s.Depth >= MinimumBumpDepth && anchor.Span.Contains(s.Span)));
+                bumps.Add(bump);
             }
 
             return bumps;
-        }
-
-        private static BumpRegion CreateBumpFromAnchor(
-            StatementEntry anchor,
-            List<StatementEntry> orderedStatements)
-        {
-            var bumpStatements = orderedStatements
-                .Where(s =>
-                    s.StartLine >= anchor.StartLine &&
-                    s.EndLine <= anchor.EndLine &&
-                    s.Depth >= MinimumBumpDepth)
-                .ToList();
-
-            if (bumpStatements.Count == 0)
-                return null;
-
-            int startLine = bumpStatements.Min(s => s.StartLine);
-            int endLine = bumpStatements.Max(s => s.EndLine);
-
-            var bump = new BumpRegion(startLine, endLine);
-            bump.Statements.AddRange(bumpStatements);
-            return bump;
-        }
-
-        private static void MergeInto(BumpRegion target, BumpRegion source)
-        {
-            target.StartLine = Math.Min(target.StartLine, source.StartLine);
-            target.EndLine = Math.Max(target.EndLine, source.EndLine);
-
-            foreach (var statement in source.Statements)
-            {
-                // FIX: ReferenceEquals alone uniquely identifies a syntax node —
-                // the redundant line and depth checks have been removed.
-                if (!target.Statements.Any(existing => ReferenceEquals(existing.Statement, statement.Statement)))
-                    target.Statements.Add(statement);
-            }
         }
 
         private static double CalculateBumpyRoadScore(List<BumpRegion> bumps)
@@ -231,19 +219,11 @@ namespace CodeMetricsAnalyzer.Analyzers
 
             foreach (var bump in bumps)
             {
-                // Score each line by the maximum nesting depth active on that line,
-                // subtracting the minimum bump depth so that depth=2 contributes 1,
-                // depth=3 contributes 2, and so on. This gives a continuous
-                // area-under-the-curve measure rather than discrete integer aggregates,
-                // producing a much wider spread of scores across methods.
-                var maxDepthByLine = bump.Statements
-                    .GroupBy(s => s.StartLine)
-                    .ToDictionary(g => g.Key, g => g.Max(s => s.Depth));
-
-                double bumpArea = maxDepthByLine.Values
-                    .Sum(d => d - (MinimumBumpDepth - 1));
-
-                total += bumpArea;
+                // Area under the nesting curve: every statement in the region contributes
+                // (depth - (MinimumBumpDepth - 1)), i.e. depth 2 contributes 1, depth 3 contributes 2, ...
+                // Each statement counts once, independent of the lines it occupies. For code with one
+                // statement per line this equals the former per-line maximum-depth sum.
+                total += bump.Statements.Sum(statement => statement.Depth - (MinimumBumpDepth - 1));
             }
 
             // Use log scaling for the multi-bump penalty instead of a fixed step
@@ -268,35 +248,30 @@ namespace CodeMetricsAnalyzer.Analyzers
                 int depth,
                 bool isControl,
                 bool startsBumpCandidate,
-                int startLine,
-                int endLine)
+                TextSpan span)
             {
                 Statement = statement;
                 Depth = depth;
                 IsControl = isControl;
                 StartsBumpCandidate = startsBumpCandidate;
-                StartLine = startLine;
-                EndLine = endLine;
+                Span = span;
             }
 
             public StatementSyntax Statement { get; }
             public int Depth { get; }
             public bool IsControl { get; }
             public bool StartsBumpCandidate { get; }
-            public int StartLine { get; }
-            public int EndLine { get; }
+            public TextSpan Span { get; }
         }
 
         private sealed class BumpRegion
         {
-            public BumpRegion(int startLine, int endLine)
+            public BumpRegion(TextSpan span)
             {
-                StartLine = startLine;
-                EndLine = endLine;
+                Span = span;
             }
 
-            public int StartLine { get; set; }
-            public int EndLine { get; set; }
+            public TextSpan Span { get; }
             public List<StatementEntry> Statements { get; } = new List<StatementEntry>();
         }
     }
