@@ -3,6 +3,7 @@ using System.Collections.Immutable;
 using System.Linq;
 using CodeMetricsAnalyzer.Analyzers.BaseAnalyzers;
 using CodeMetricsAnalyzer.Analyzers.Configurations;
+using CodeMetricsAnalyzer.Analyzers.Measurements;
 using CodeMetricsAnalyzer.Analyzers.Diagnostics;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -13,12 +14,15 @@ namespace CodeMetricsAnalyzer.Analyzers
     [DiagnosticAnalyzer(LanguageNames.CSharp)]
     public class LCOM5Analyzer : ClassAnalyzer
     {
-        public LCOM5Analyzer(AnalyzerConfiguration config) : base(config)
+        public LCOM5Analyzer(AnalyzerConfiguration config, IMetricsSink sink = null) : base(config, sink)
         {
         }
 
         public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics
             => ImmutableArray.Create(DiagnosticDescriptors.LCOM5Rule);
+
+        protected override string MetricName => MetricNames.Lcom5;
+        protected override string MetricDiagnosticId => DiagnosticIdentifiers.LCOM5;
 
         protected override void AnalyzeClass(ClassAnalysisContext context)
         {
@@ -36,11 +40,19 @@ namespace CodeMetricsAnalyzer.Analyzers
             int l = MetricsHelper.GetTrackedMemberCount(typeSymbol, context.IsAuthored);
             int k = methods.Count;
 
-            if (k < _config.LCOM5Analysis.MinimumMethodCount || l < _config.LCOM5Analysis.MinimumMemberCount)
-                return;
+            // The formula (a - k*l) / (l - k*l) is undefined for k <= 1 or l == 0 (zero denominator): those are
+            // "not applicable". Otherwise the value is computed and `eligible` records whether the configured
+            // minimum-size policy would report it; diagnostics are only produced for eligible classes.
+            bool eligible = k >= _config.LCOM5Analysis.MinimumMethodCount && l >= _config.LCOM5Analysis.MinimumMemberCount;
 
-            // k == 1 makes the denominator zero — formula is undefined for single-method classes.
-            if (k == 1)
+            if (k <= 1 || l == 0)
+            {
+                RecordNotApplicable(context.Entity, k == 0 ? "no_instance_methods" : k == 1 ? "single_method" : "no_attributes",
+                    Attrs("method_count", k, "member_count", l, "eligible", 0));
+                return;
+            }
+
+            if (!eligible && !CollectsMeasurements)
                 return;
 
             var methodAccesses = new Dictionary<IMethodSymbol, HashSet<ISymbol>>(SymbolEqualityComparer.Default);
@@ -80,7 +92,10 @@ namespace CodeMetricsAnalyzer.Analyzers
             double denominator = l - ((double)k * l);
             double lcom5 = (a - ((double)k * l)) / denominator;
 
-            if (lcom5 > _config.LCOM5Analysis.CohesionThreshold)
+            RecordValue(context.Entity, lcom5,
+                Attrs("method_count", k, "member_count", l, "access_pairs", a, "eligible", eligible ? 1 : 0));
+
+            if (eligible && lcom5 > _config.LCOM5Analysis.CohesionThreshold)
             {
                 ReportDiagnostics(
                     context,

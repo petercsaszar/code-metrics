@@ -80,6 +80,27 @@ internal static class RoslynTestHelper
     }
 
     /// <summary>
+    /// Runs ALL seven analyzers with a metrics sink attached and returns the structured measurements
+    /// (every entity and metric, independent of thresholds) plus the diagnostics that were reported.
+    /// </summary>
+    public static async Task<(IReadOnlyList<CodeMetricsAnalyzer.Analyzers.Measurements.MetricMeasurement> Measurements, ImmutableArray<Diagnostic> Diagnostics)>
+        MeasureAsync(IReadOnlyList<(string Path, string Source)> files, CodeMetricsAnalyzer.Analyzers.Configurations.AnalyzerConfiguration? config = null)
+    {
+        var collector = new CodeMetricsAnalyzer.Analyzers.Measurements.MetricsCollector();
+        var analyzers = CodeMetricsAnalyzer.Analyzers.AnalyzerFactory.CreateAnalyzers(
+            config ?? new CodeMetricsAnalyzer.Analyzers.Configurations.AnalyzerConfiguration(), collector);
+        var trees = files.Select(f => CSharpSyntaxTree.ParseText(f.Source, path: f.Path)).ToArray();
+        var compilation = CSharpCompilation.Create("TestAssembly", trees, CommonReferences,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        var diagnostics = await compilation.WithAnalyzers(analyzers).GetAnalyzerDiagnosticsAsync();
+        return (collector.Snapshot(), diagnostics);
+    }
+
+    public static Task<(IReadOnlyList<CodeMetricsAnalyzer.Analyzers.Measurements.MetricMeasurement> Measurements, ImmutableArray<Diagnostic> Diagnostics)>
+        MeasureAsync(string source, CodeMetricsAnalyzer.Analyzers.Configurations.AnalyzerConfiguration? config = null)
+        => MeasureAsync(new[] { ("/proj/Test.cs", source) }, config);
+
+    /// <summary>
     /// Extracts the numeric metric value from a diagnostic message such as
     /// "... (6 components)", "... (0.75)" or "... value (12)".
     /// </summary>

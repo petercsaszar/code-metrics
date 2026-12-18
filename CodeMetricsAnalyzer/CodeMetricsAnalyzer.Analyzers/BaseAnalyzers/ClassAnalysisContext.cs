@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Linq;
+using CodeMetricsAnalyzer.Analyzers.Measurements;
 using System.Threading;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -33,6 +34,9 @@ namespace CodeMetricsAnalyzer.Analyzers.BaseAnalyzers
         }
 
         public INamedTypeSymbol TypeSymbol { get; }
+
+        /// <summary>Entity identity for the structured export; null when no metrics sink is attached.</summary>
+        public EntityInfo Entity { get; internal set; }
 
         /// <summary>Hand-written declarations of the type; element 0 is the canonical one.</summary>
         public IReadOnlyList<TypeDeclarationSyntax> Declarations { get; }

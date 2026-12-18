@@ -1,4 +1,5 @@
-﻿using CodeMetricsAnalyzer.Analyzers.Configurations;
+using CodeMetricsAnalyzer.Analyzers.Configurations;
+using CodeMetricsAnalyzer.Analyzers.Measurements;
 using Microsoft.CodeAnalysis.Diagnostics;
 using System;
 using System.Collections.Generic;
@@ -11,16 +12,16 @@ namespace CodeMetricsAnalyzer.Analyzers
 {
     public static class AnalyzerFactory
     {
-        public static ImmutableArray<DiagnosticAnalyzer> CreateAnalyzers(AnalyzerConfiguration config)
+        public static ImmutableArray<DiagnosticAnalyzer> CreateAnalyzers(AnalyzerConfiguration config, IMetricsSink sink = null)
         {
             return ImmutableArray.Create<DiagnosticAnalyzer>(
-                new BumpyRoadAnalyzer(config),
-                new FunctionParameterCountAnalyzer(config),
-                new LCOM4Analyzer(config),
-                new LCOM5Analyzer(config),
-                new MaintainabilityIndexAnalyzer(config),
-                new CyclomaticComplexityAnalyzer(config),
-                new ClassCouplingAnalyzer(config)
+                new BumpyRoadAnalyzer(config, sink),
+                new FunctionParameterCountAnalyzer(config, sink),
+                new LCOM4Analyzer(config, sink),
+                new LCOM5Analyzer(config, sink),
+                new MaintainabilityIndexAnalyzer(config, sink),
+                new CyclomaticComplexityAnalyzer(config, sink),
+                new ClassCouplingAnalyzer(config, sink)
             );
         }
     }

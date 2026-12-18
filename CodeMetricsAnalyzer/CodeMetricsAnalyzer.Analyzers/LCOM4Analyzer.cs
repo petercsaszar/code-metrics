@@ -3,6 +3,7 @@ using System.Collections.Immutable;
 using System.Linq;
 using CodeMetricsAnalyzer.Analyzers.BaseAnalyzers;
 using CodeMetricsAnalyzer.Analyzers.Configurations;
+using CodeMetricsAnalyzer.Analyzers.Measurements;
 using CodeMetricsAnalyzer.Analyzers.Diagnostics;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -16,9 +17,12 @@ namespace CodeMetricsAnalyzer.Analyzers
         public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics
             => ImmutableArray.Create(DiagnosticDescriptors.LCOM4Rule);
 
-        public LCOM4Analyzer(AnalyzerConfiguration config) : base(config)
+        public LCOM4Analyzer(AnalyzerConfiguration config, IMetricsSink sink = null) : base(config, sink)
         {
         }
+
+        protected override string MetricName => MetricNames.Lcom4;
+        protected override string MetricDiagnosticId => DiagnosticIdentifiers.LCOM4;
 
         protected override void AnalyzeClass(ClassAnalysisContext context)
         {
@@ -35,8 +39,20 @@ namespace CodeMetricsAnalyzer.Analyzers
 
             int memberCount = MetricsHelper.GetTrackedMemberCount(typeSymbol, context.IsAuthored);
 
-            if (methods.Count < _config.LCOM4Analysis.MinimumMethodCount ||
-                memberCount < _config.LCOM4Analysis.MinimumMemberCount)
+            // Policy: the value is computed whenever it is mathematically defined (at least one instance method);
+            // `eligible` records whether the configured minimum-size policy would report it, so the policy can be
+            // changed offline. Diagnostics are still only produced for eligible classes.
+            bool eligible = methods.Count >= _config.LCOM4Analysis.MinimumMethodCount &&
+                            memberCount >= _config.LCOM4Analysis.MinimumMemberCount;
+
+            if (methods.Count == 0)
+            {
+                RecordNotApplicable(context.Entity, "no_instance_methods",
+                    Attrs("method_count", 0, "member_count", memberCount, "eligible", 0));
+                return;
+            }
+
+            if (!eligible && !CollectsMeasurements)
                 return;
 
             // O(1) membership test for called-method detection (fixes O(n) per invocation).
@@ -126,7 +142,10 @@ namespace CodeMetricsAnalyzer.Analyzers
                 }
             }
 
-            if (components > _config.LCOM4Analysis.CohesionThreshold)
+            RecordValue(context.Entity, components,
+                Attrs("method_count", methods.Count, "member_count", memberCount, "eligible", eligible ? 1 : 0));
+
+            if (eligible && components > _config.LCOM4Analysis.CohesionThreshold)
             {
                 ReportDiagnostics(
                     context,

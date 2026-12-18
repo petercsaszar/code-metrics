@@ -1,9 +1,10 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 using CodeMetricsAnalyzer.Analyzers.BaseAnalyzers;
 using CodeMetricsAnalyzer.Analyzers.Configurations;
+using CodeMetricsAnalyzer.Analyzers.Measurements;
 using CodeMetricsAnalyzer.Analyzers.Diagnostics;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -18,35 +19,49 @@ namespace CodeMetricsAnalyzer.Analyzers
         // A "bump" starts when logic is nested at least two levels deep.
         private const int MinimumBumpDepth = 2;
 
-        public BumpyRoadAnalyzer(AnalyzerConfiguration config) : base(config)
+        public BumpyRoadAnalyzer(AnalyzerConfiguration config, IMetricsSink sink = null) : base(config, sink)
         {
         }
 
         public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics
             => ImmutableArray.Create(DiagnosticDescriptors.BumpyRoadRule);
 
+        protected override string MetricName => MetricNames.BumpyRoad;
+        protected override string MetricDiagnosticId => DiagnosticIdentifiers.BumpyRoad;
+
         protected override void AnalyzeMethod(SyntaxNodeAnalysisContext context)
         {
+            var entity = Entity(context);
+
             if (!TryGetMemberComponents(context.Node,
                     out var identifier, out var body, out _, out _))
+            {
+                RecordNoBody(context, entity);
                 return;
+            }
 
-            // Expression-bodied members are a single expression with no nesting,
-            // so their bumpy road score is always zero — skip them intentionally.
+            // Expression-bodied members and empty blocks contain no statements, hence no nesting:
+            // their score is a valid zero (not "not applicable").
             if (body == null || body.Statements.Count == 0)
+            {
+                RecordValue(entity, 0, Attrs("bump_count", 0, "bump_area", 0, "raw_score", 0));
                 return;
+            }
 
             var entries = new List<StatementEntry>();
             CollectStatements(body, currentDepth: 0, entries);
 
-            if (entries.Count == 0)
-                return;
-
-            var bumps = DetectBumps(entries);
+            var bumps = entries.Count == 0 ? new List<BumpRegion>() : DetectBumps(entries);
             if (bumps.Count == 0)
+            {
+                RecordValue(entity, 0, Attrs("bump_count", 0, "bump_area", 0, "raw_score", 0));
                 return;
+            }
 
-            double score = CalculateBumpyRoadScore(bumps);
+            double score = CalculateBumpyRoadScore(bumps, out double area, out double rawScore);
+
+            // raw_score is the value BEFORE the saturation cap at 10, so saturation can be quantified offline.
+            RecordValue(entity, score, Attrs("bump_count", bumps.Count, "bump_area", area, "raw_score", rawScore));
 
             if (score > _config.BumpyRoadAnalysis.BumpynessThreshold)
             {
@@ -211,7 +226,12 @@ namespace CodeMetricsAnalyzer.Analyzers
         }
 
         private static double CalculateBumpyRoadScore(List<BumpRegion> bumps)
+            => CalculateBumpyRoadScore(bumps, out _, out _);
+
+        private static double CalculateBumpyRoadScore(List<BumpRegion> bumps, out double area, out double rawScore)
         {
+            area = 0;
+            rawScore = 0;
             if (bumps.Count == 0)
                 return 0;
 
@@ -229,6 +249,7 @@ namespace CodeMetricsAnalyzer.Analyzers
             // Use log scaling for the multi-bump penalty instead of a fixed step
             // increment. This keeps the penalty continuous and avoids the discrete
             // jumps of (bumps.Count - 1) * 4 that created score bands in the distribution.
+            area = total;
             total *= 1.0 + Math.Log(bumps.Count);
 
             // Normalize to 0–10 so config thresholds are intuitive.
@@ -238,7 +259,8 @@ namespace CodeMetricsAnalyzer.Analyzers
             //   → log penalty   = 90 * (1 + ln(3)) ≈ 90 * 2.099 ≈ 189
             //   → normalized    = 10.0
             const double referenceScore = 189.0;
-            return Math.Min(10.0, (total / referenceScore) * 10.0);
+            rawScore = (total / referenceScore) * 10.0;
+            return Math.Min(10.0, rawScore);
         }
 
         private sealed class StatementEntry

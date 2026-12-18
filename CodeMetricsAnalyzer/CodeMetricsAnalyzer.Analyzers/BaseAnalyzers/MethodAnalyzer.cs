@@ -1,5 +1,6 @@
 using System.Threading;
 using CodeMetricsAnalyzer.Analyzers.Configurations;
+using CodeMetricsAnalyzer.Analyzers.Measurements;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -10,7 +11,7 @@ namespace CodeMetricsAnalyzer.Analyzers.BaseAnalyzers
 {
     public abstract class MethodAnalyzer : BaseCodeMetricsAnalyzer
     {
-        public MethodAnalyzer(AnalyzerConfiguration config) : base(config)
+        public MethodAnalyzer(AnalyzerConfiguration config, IMetricsSink sink = null) : base(config, sink)
         {
         }
 
@@ -18,7 +19,7 @@ namespace CodeMetricsAnalyzer.Analyzers.BaseAnalyzers
         {
             context.ConfigureGeneratedCodeAnalysis(GeneratedCodeAnalysisFlags.None);
             context.EnableConcurrentExecution();
-            context.RegisterSyntaxNodeAction(AnalyzeMethod,
+            context.RegisterSyntaxNodeAction(AnalyzeMeasured,
                 SyntaxKind.MethodDeclaration,
                 SyntaxKind.ConstructorDeclaration,
                 SyntaxKind.GetAccessorDeclaration,
@@ -31,6 +32,47 @@ namespace CodeMetricsAnalyzer.Analyzers.BaseAnalyzers
         }
 
         protected abstract void AnalyzeMethod(SyntaxNodeAnalysisContext context);
+
+        private void AnalyzeMeasured(SyntaxNodeAnalysisContext context)
+        {
+            // `int P { get; set; }` / `int P { get { ... } }` are containers: their accessors are the entities.
+            if (!IsMeasuredEntity(context.Node))
+                return;
+
+            if (_sink == null)
+            {
+                AnalyzeMethod(context);
+                return;
+            }
+
+            try
+            {
+                AnalyzeMethod(context);
+            }
+            catch (System.Exception ex) when (!(ex is System.OperationCanceledException))
+            {
+                RecordFailed(Entity(context), ex.GetType().Name);
+            }
+        }
+
+        /// <summary>False for property/indexer declarations that only wrap accessors (they are not themselves measured).</summary>
+        protected static bool IsMeasuredEntity(SyntaxNode node)
+        {
+            switch (node)
+            {
+                case PropertyDeclarationSyntax property: return property.ExpressionBody != null;
+                case IndexerDeclarationSyntax indexer: return indexer.ExpressionBody != null;
+                default: return true;
+            }
+        }
+
+        /// <summary>Entity identity of the node being analysed; null (cheaply) when no sink is attached.</summary>
+        protected EntityInfo Entity(SyntaxNodeAnalysisContext context) =>
+            _sink == null ? null : EntityFactory.ForMember(context.Node, context.SemanticModel, context.CancellationToken);
+
+        /// <summary>Not-applicable record for a member without an executable body.</summary>
+        protected void RecordNoBody(SyntaxNodeAnalysisContext context, EntityInfo entity) =>
+            RecordNotApplicable(entity, context.Node is AccessorDeclarationSyntax ? "bodyless_accessor" : "no_body");
 
         /// <summary>
         /// Extracts the identifier token, body, expression-body, and parameter list from a

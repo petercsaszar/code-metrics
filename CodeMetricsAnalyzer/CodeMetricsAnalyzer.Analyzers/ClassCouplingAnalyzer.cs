@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using CodeMetricsAnalyzer.Analyzers.BaseAnalyzers;
 using CodeMetricsAnalyzer.Analyzers.Configurations;
+using CodeMetricsAnalyzer.Analyzers.Measurements;
 using CodeMetricsAnalyzer.Analyzers.Diagnostics;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -13,12 +14,15 @@ namespace CodeMetricsAnalyzer.Analyzers
     [DiagnosticAnalyzer(LanguageNames.CSharp)]
     public class ClassCouplingAnalyzer : ClassAnalyzer
     {
-        public ClassCouplingAnalyzer(AnalyzerConfiguration config) : base(config)
+        public ClassCouplingAnalyzer(AnalyzerConfiguration config, IMetricsSink sink = null) : base(config, sink)
         {
         }
 
         public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics
             => ImmutableArray.Create(DiagnosticDescriptors.ClassCouplingRule);
+
+        protected override string MetricName => MetricNames.ClassCoupling;
+        protected override string MetricDiagnosticId => DiagnosticIdentifiers.ClassCoupling;
 
         protected override void AnalyzeClass(ClassAnalysisContext context)
         {
@@ -121,6 +125,23 @@ namespace CodeMetricsAnalyzer.Analyzers
             RemoveContainingTypes(classSymbol, coupledTypes);
 
             int coupling = coupledTypes.Count;
+
+            if (CollectsMeasurements)
+            {
+                // Composition of the coupling value (all three are part of it; the policy "retain standard-library
+                // dependencies" is unchanged): unresolved = types the compiler could not bind (missing references /
+                // compile errors), external = resolved types declared outside this project (BCL, packages, engine
+                // frameworks), project = resolved types declared in this project's own source.
+                int unresolved = 0, external = 0;
+                foreach (var coupled in coupledTypes)
+                {
+                    if (coupled.TypeKind == TypeKind.Error) unresolved++;
+                    else if (!SymbolEqualityComparer.Default.Equals(coupled.ContainingAssembly, classSymbol.ContainingAssembly)) external++;
+                }
+
+                RecordValue(context.Entity, coupling,
+                    Attrs("unresolved_types", unresolved, "external_types", external, "project_types", coupling - unresolved - external));
+            }
 
             if (coupling > _config.ClassCouplingAnalysis.MaximumClassCoupling)
             {

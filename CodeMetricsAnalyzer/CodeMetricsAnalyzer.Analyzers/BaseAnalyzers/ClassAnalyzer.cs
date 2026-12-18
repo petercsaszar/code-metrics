@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using CodeMetricsAnalyzer.Analyzers.Configurations;
+using CodeMetricsAnalyzer.Analyzers.Measurements;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -12,7 +13,7 @@ namespace CodeMetricsAnalyzer.Analyzers.BaseAnalyzers
 {
     public abstract class ClassAnalyzer : BaseCodeMetricsAnalyzer
     {
-        public ClassAnalyzer(AnalyzerConfiguration config) : base(config)
+        public ClassAnalyzer(AnalyzerConfiguration config, IMetricsSink sink = null) : base(config, sink)
         {
         }
 
@@ -64,11 +65,27 @@ namespace CodeMetricsAnalyzer.Analyzers.BaseAnalyzers
                     foreach (var part in parts)
                         models[part.Declaration.SyntaxTree] = part.Model;
 
-                    AnalyzeClass(new ClassAnalysisContext(
+                    var classContext = new ClassAnalysisContext(
                         symbol,
                         parts.Select(p => p.Declaration).ToList(),
                         models,
-                        endContext));
+                        endContext);
+
+                    if (_sink == null)
+                    {
+                        AnalyzeClass(classContext);
+                        continue;
+                    }
+
+                    classContext.Entity = EntityFactory.ForType(symbol, parts[0].Declaration);
+                    try
+                    {
+                        AnalyzeClass(classContext);
+                    }
+                    catch (Exception ex) when (!(ex is OperationCanceledException))
+                    {
+                        RecordFailed(classContext.Entity, ex.GetType().Name);
+                    }
                 }
             });
         }
