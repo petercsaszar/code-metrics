@@ -588,3 +588,7 @@ reports/
 
 # AI memory log — tracked despite the blanket *.log rule above
 !.claude/memory/decisions.log
+# Research experiment outputs and private experiment definitions (never commit: student data, GitLab ids)
+results/
+experiment.yml
+bulk_analyzer/experiment.yml

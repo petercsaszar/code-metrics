@@ -16,7 +16,7 @@ namespace CodeMetricsAnalyzer;
 
 public class Program
 {
-    public static async Task Main(string[] args)
+    public static async Task<int> Main(string[] args)
     {
         CultureInfo.DefaultThreadCurrentCulture = new CultureInfo("en-US");
         CultureInfo.DefaultThreadCurrentUICulture = new CultureInfo("en-US");
@@ -26,7 +26,10 @@ public class Program
             CreateAnalyzeCommand()
         };
 
-        await rootCommand.InvokeAsync(args);
+        // The exit code MUST reach the process: 0 = finished (see the metrics export "status" for completeness),
+        // 1 = workspace could not be opened, 2 = unexpected error, 3 = no project could be analyzed.
+        // (Before 1.2.0 the return value of InvokeAsync was discarded and the process always exited with 0.)
+        return await rootCommand.InvokeAsync(args);
     }
 
     private static Command CreateAnalyzeCommand()

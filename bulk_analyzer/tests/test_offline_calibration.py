@@ -106,6 +106,20 @@ class OfflineConsistencyWithTheAnalyzer(unittest.TestCase):
         self.assertEqual(project["compilation"]["error_ids"], {"CS0246": 1})
 
 
+class RunDiscovery(unittest.TestCase):
+    def test_skip_reused_avoids_double_counting_identical_commits(self):
+        e = export([method("M:a", cyclomatic_complexity=value(3))])
+        run1 = _write_run(e, milestone="M1")
+        root = os.path.dirname(os.path.dirname(os.path.dirname(run1["metrics_path"])))   # <root>/<project>/<milestone>/metrics.json
+        m2 = os.path.join(root, "P", "M2")
+        os.makedirs(m2)
+        shutil.copy(run1["metrics_path"], os.path.join(m2, "metrics.json"))
+        with open(os.path.join(m2, "run.json"), "w", encoding="utf-8") as fh:
+            json.dump({"reused_from": "M1", "status": "complete"}, fh)
+        self.assertEqual(len(oc.discover_runs(root)), 2)
+        self.assertEqual([r["milestone"] for r in oc.discover_runs(root, skip_reused=True)], ["M1"])
+
+
 class Calibration(unittest.TestCase):
     def test_percentiles_and_mad(self):
         s = oc.distribution_summary([1, 2, 3, 4, 5])

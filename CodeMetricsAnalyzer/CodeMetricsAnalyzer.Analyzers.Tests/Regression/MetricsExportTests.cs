@@ -1,3 +1,4 @@
+#pragma warning disable RS2008 // test-only descriptor, no release tracking needed
 using System.Collections.Immutable;
 using CodeMetricsAnalyzer.Analyzers.BaseAnalyzers;
 using CodeMetricsAnalyzer.Analyzers.Configurations;
@@ -243,7 +244,7 @@ public class MetricsExportTests
         protected override string MetricName => "throwing";
         protected override string MetricDiagnosticId => "CMA9999";
         private static readonly DiagnosticDescriptor Rule =
-            new("CMA9999", "t", "t", "t", DiagnosticSeverity.Warning, true);
+            new("CMA9999", "t", "t", "t", DiagnosticSeverity.Warning, true); // test-only rule
         public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => ImmutableArray.Create(Rule);
         protected override void AnalyzeMethod(SyntaxNodeAnalysisContext context) => throw new InvalidOperationException("boom");
     }

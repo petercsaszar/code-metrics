@@ -1,4 +1,6 @@
-# IMPLEMENTATION_CHANGES — Phase 2b: implementation correction and regression validation
+# IMPLEMENTATION_CHANGES — Phase 2b/2c: implementation correction, data-collection readiness and regression validation
+
+> **Phase 2c (analyzer 1.2.0) is documented in §8** (author decisions of 2026-12, structured export, offline calibration, batch runner). §1–§7 describe Phase 2b (1.1.0) and remain valid except where §8 says otherwise.
 
 Analyzer tool version **1.1.0** (baseline: 1.0.0). Branch `claude/peaceful-allen-9ozqix`. Scope: correct the defects confirmed in `METRIC_VALIDATION.md` (M1–M12) **without** redefining metrics, changing threshold values, excluding library dependencies or adding features. Full data collection, threshold calibration and the pilot have **not** been started.
 
@@ -91,3 +93,51 @@ See `METRIC_VALIDATION.md` §7.
 | Build warnings | RS2000 (release-tracking files empty, pre-existing). RS1030 ×2 of the baseline removed. |
 | Experiments | `dotnet run -c Release --project docs/research/phase2_experiments` → `phase2b/observed_output_corrected_v1.1.0.txt`; compare with `python3 docs/research/phase2b/compare_experiments.py docs/research/phase2_experiments/expected_output_f1de9ce.txt docs/research/phase2b/observed_output_corrected_v1.1.0.txt docs/research/phase2b/preregistered_expectations.json` |
 | Real-code impact | Both tool builds analyse the *same* tree with emit-everything thresholds; `phase2b/compare_tool_outputs.py old.xml new.xml` |
+
+---
+
+## 8. Phase 2c — preparing the analyzer for reliable data collection (analyzer 1.2.0)
+
+Author decisions (2026-12; `RESEARCH_DECISIONS.md` D-17…D-24): Bumpy Road per-statement change **approved** and the heuristic **retained** unchanged; CC counted by one documented convention; LCOM5 **not** clamped; standard-library coupling **retained** with unresolved types distinguished; compiler-generated code excluded consistently; FPC scope retained; LCOM4 event-handler edges investigated in the pilot, not redefined; MI threshold/scale reviewed during calibration; one authoritative threshold configuration. Priority: obtain data, no new metrics.
+
+### 8.1 Changes
+
+| ID | Change | Class | Commit | Impact on measured values |
+|---|---|---|---|---|
+| C11 | **Generated code excluded consistently** from class-level metrics: `ClassAnalysisContext.IsAuthored` (not implicit, declared in a hand-written tree). LCOM4/LCOM5 methods, tracked members and accesses; Class Coupling member signatures, **base-list entries** and attributes come only from author-written code. Record-synthesised members no longer couple a record to `StringBuilder` etc. | Author decision (policy) | `569fb64` | Partial classes with designer/generated parts: LCOM4 3 → 2 (EXP-4d), LCOM5 unchanged at 1.00 on the experiment; coupling of records `record P(int X)` 3 → 0; interfaces listed only in a generated base list no longer count. |
+| C12 | **CC convention** (`METRIC_CONVENTIONS.md`): `??=`, pattern `and`/`or`, `when` guards (case label, switch-expression arm, catch filter) +1 each; unguarded catch-all and `not` 0; expression-bodied properties and indexers analysed (CC/MI/Bumpy; FPC scope unchanged). | Author decision (convention) | `569fb64` | CC rises for methods using those constructs (EXP-7c 5 → 10); MI falls slightly through CC; expression-bodied properties/indexers appear as new entities (EXP-6: +2). |
+| C13 | Python threshold defaults loaded from the analyzer's `appsettings.json` (`THRESHOLDS`); error instead of silent fallback when unavailable. | Objective | `d174559` | Legacy-XML filtering uses 2/4/4/0.5/65/6/15 instead of 5/4/7/0.3/65/5/21. |
+| C14 | **Structured export model**: `IMetricsSink`/`MetricsCollector`; every analyzer records status (`value`/`not_applicable`/`failed`), unrounded value and policy inputs for **every** entity regardless of thresholds; Roslyn doc-comment-id entity ids; per-entity exception isolation (only when a sink is attached; without a sink behaviour is unchanged). LCOM values are computed whenever defined, `eligible` marks the size policy; LCOM5 `not_applicable` for `k ≤ 1` / `l = 0`. Attributes: MI inputs, Bumpy `raw_score`/`bump_area`/`bump_count`, LCOM counts, coupling `unresolved/external/project`. | Feature (no change to diagnostics: test `DiagnosticsAreIdenticalWithAndWithoutTheSink`) | `83d825a` | None on diagnostics. |
+| C15 | **CLI**: `--metrics-output`, `--config`; per-project compilation health (error ids/locations); project/run status `complete/partial/failed`; failed project recorded and run continues (only with `--metrics-output`); atomic write; failure export when the workspace cannot be opened. **Exit code fix:** `Main` discarded `InvokeAsync`'s result, so the process *always* exited 0 (the legacy Python `returncode != 0` check could never fire). | Feature + objective bug fix | `bdfdd94` + this phase's follow-up | Process exit codes are now 0/1/2/3 (see QUICKSTART). |
+| C16 | **Offline calibration**: `metrics_export.py` (schema reader, strict-comparison semantics, offline violations, `verify_against_diagnostics`), `offline_calibration.py` (sweeps, percentiles, MAD, knee in the correct direction, explicit populations, `--milestone`, `--exclude-error-files`, `--skip-reused`, LCOM policy override). Legacy `threshold_analyzer.py`/notebook deprecated with the verified defects (coupling `+10` axis, MI direction, `>=`, extreme-threshold truncation). | Objective | `d174559` | None on the analyzer; new derived tables. |
+| C17 | **Snapshot selection** (`snapshot_selection.py`, new; legacy `milestone_commit_finder.py` untouched): explicit regex per milestone (no fuzzy matching), deadline = **end of the due date** in the configured time zone (legacy `until` = 00:00 of the due date excluded the whole deadline day), default branch pinned, pagination, missing/ambiguous/no-commit reported, duplicate commits flagged. | Objective (deadline day) | this phase | Snapshots are the last commit up to 23:59:59 local on the due date. |
+| C18 | **Batch runner** (`batch_runner.py`): manifest (analyzer/pipeline commit + dirty flag, SDK, Python, config hashes, selection rules), persisted selection (resume = same commits), per-run `run.json` written last, resume/retry/attempt counting, identical-commit reuse, parallelism across projects, accounting with integrity check, `candidates` helper. | Feature | this phase | — |
+| C19 | Tests: C# 178 → **203** (generated/CC regression tests committed red first, then export tests); Python 9 → **45** (offline calibration, selection, batch runner, authoritative thresholds). | — | `f5bf418`, `569fb64`, `83d825a`, … | — |
+
+Version: `1.1.0` → **`1.2.0`** (metric values change by C11/C12; results from 1.1.0 and 1.2.0 must not be pooled without the version in the manifest).
+
+### 8.2 Validation
+
+* **Red → green** (generated-code and CC tests, `f5bf418`): 24 of 191 failing; fixes `569fb64`: 191/191. Export tests (12) were written after the implementation with hand-derived expectations (documentation-comment-id grammar, formulas by hand); `Failed` status is exercised with a throwing analyzer.
+* **49 experiments**: 21 changed, 28 unchanged, **0 mismatches** against `preregistered_expectations_v1.2.0.json`. Caveat: the four entries amended after the new decisions (EXP-4c, 4d, 6, 7c) were hand-derived *after* the policy decision, not blind pre-registrations; the other 17 changed entries retain their blind pre-registration from Phase 2b. Output: `phase2b/observed_output_corrected_v1.2.0.txt`.
+* **Final state**: `dotnet test` 203/203; `python3 -m unittest discover -s bulk_analyzer/tests -t .` 45/45; build warnings only the pre-existing RS2000.
+* **CLI end-to-end (synthetic projects, real analyzer)**: project with an unresolved type → `status: partial`, `error_ids {CS0246: 1}`, hand-checked LCOM4 = 3, LCOM5 = 1.25; unparsable `.csproj` → `status: failed`, workspace diagnostic recorded, exit code 1; invalid `--config` → exit 1; two-project solution → per-project status. A project with an unresolvable *NuGet reference that no code uses* compiles and is `complete` (the workspace does not restore).
+* **Batch rehearsal** (§ `EXPERIMENT_PROTOCOL.md`; synthetic two-commit repo, real build + analyzer, GitLab calls replaced): a missing legacy-config key was recorded as `failed` (not swallowed); `--retry-failed` retried (attempt counter 2, 3); no-solution repository was `failed` with reason until the single-`.csproj` fallback was added; M3 (same commit as M2) reused M2's results; hand-checked Bumpy value 7/189·10 = 0.3704 matches; `report` integrity `ok` ×3; offline calibration ran on the output. **Not exercised: the GitLab HTTP layer, token handling in git, Unity/Godot/MonoGame projects.**
+
+### 8.3 Remaining limitations / open points
+1. GitLab layer untested here (injected in tests): `until` filters committer vs author date — **pilot check**.
+2. Only the **default branch** snapshot is analysed; repositories without `.sln/.slnx` need exactly one `.csproj`.
+3. `ClassCoupling` still counts unresolved and standard-library types by decision; both are separable offline via the exported composition.
+4. MI scale, Bumpy normalisation and all threshold values: calibration phase (`THRESHOLD_ANALYSIS.md`).
+5. LCOM4 event-handler edges: pilot investigation; no export of a variant yet (add only if the pilot shows it matters).
+6. Real-code impact of C11/C12 (1.1.0 vs 1.2.0 on one tree) was not re-measured.
+7. Public-project analyzer, Docker orchestrator and legacy `analyzer.py` flows unchanged (their own known issues remain, `RESEARCH_AUDIT.md`).
+8. The baseline tag could not be pushed (HTTP 403); recreate with `git tag analyzer-baseline-v1.0.0-f1de9ce f1de9ce && git push origin analyzer-baseline-v1.0.0-f1de9ce`.
+
+### 8.4 Reproducibility record (Phase 2c)
+| Item | Value |
+|---|---|
+| Code commits | `f5bf418` red tests · `569fb64` generated code + CC (1.2.0) · `83d825a` export model · `bdfdd94` CLI export · `d174559` Python offline calibration · later commits on the branch for the batch runner/docs (`git log 569fb64..HEAD`) |
+| SDK / Python | .NET SDK 8.0.134, Python 3.13.18 (sandbox) |
+| Tests | C# 203/203 · Python 45/45 · 49 experiments, 0 prediction mismatches |
+| Shipped config | unchanged: Bumpy 2 · FPC 4 · LCOM4 4 · LCOM5 0.5 · MI 65 · CC 6 · Coupling 15 |

@@ -116,7 +116,7 @@ def knee_candidate(points: list[tuple[float, int]], metric_key: str) -> float | 
 # run discovery
 # ----------------------------------------------------------------------------------------------------------------
 
-def discover_runs(runs_dir: str, milestone: str | None = None) -> list[dict]:
+def discover_runs(runs_dir: str, milestone: str | None = None, skip_reused: bool = False) -> list[dict]:
     runs = []
     for project_id in sorted(os.listdir(runs_dir)):
         pdir = os.path.join(runs_dir, project_id)
@@ -127,6 +127,10 @@ def discover_runs(runs_dir: str, milestone: str | None = None) -> list[dict]:
             path = os.path.join(mdir, "metrics.json")
             if not os.path.isfile(path) or (milestone and ms != milestone):
                 continue
+            if skip_reused:
+                run_json = os.path.join(mdir, "run.json")
+                if os.path.isfile(run_json) and json.load(open(run_json, encoding="utf-8")).get("reused_from"):
+                    continue    # identical commit already counted under an earlier milestone (no duplicate observations)
             runs.append({"project_id": project_id, "milestone": ms, "metrics_path": path})
     return runs
 
@@ -182,12 +186,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--runs", required=True, help="raw results directory: <project>/<milestone>/metrics.json")
     ap.add_argument("--out", required=True, help="output directory for the derived tables")
     ap.add_argument("--milestone", help="restrict to one milestone key (avoids pooling repeated measures)")
+    ap.add_argument("--skip-reused", action="store_true",
+                    help="skip snapshots whose commit equals an earlier milestone's (avoids counting identical code twice)")
     ap.add_argument("--exclude-error-files", action="store_true", help="drop entities in files that contain compile errors")
     ap.add_argument("--min-methods", type=int, help="override the LCOM minimum instance-method count")
     ap.add_argument("--min-members", type=int, help="override the LCOM minimum tracked-member count")
     args = ap.parse_args(argv)
 
-    runs = discover_runs(args.runs, args.milestone)
+    runs = discover_runs(args.runs, args.milestone, args.skip_reused)
     if not runs:
         print(f"no metrics.json found under {args.runs}", file=sys.stderr)
         return 2

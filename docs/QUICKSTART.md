@@ -54,6 +54,10 @@ CodeMetricsAnalyzer analyze YourSolution.sln \
 | `--report-output` | HTML report folder path | None |
 | `--history-dir` | Directory for historical metrics | `<report-output>/history` |
 | `--msbuild-path` | Path to MSBuild installation | Auto-detected |
+| `--metrics-output` | Structured JSON export of **every** metric value of every entity (independent of thresholds; per-metric status `value`/`not_applicable`/`failed`, entity ids, compilation health, effective configuration). A failing project is then recorded instead of aborting the run. Schema: [`docs/research/DATA_DICTIONARY.md`](research/DATA_DICTIONARY.md) | None |
+| `--config` | Analyzer configuration JSON (same schema as `appsettings.json`); the effective values and their SHA-256 are recorded in every export | `appsettings.json` next to the executable |
+
+Exit codes: `0` finished (check the export's `status`: `complete`/`partial`/`failed`), `1` workspace could not be opened, `2` unexpected error, `3` no project could be analyzed (only with `--metrics-output`). Before analyzer 1.2.0 the process always exited with `0`.
 
 ## Understanding the Reports
 
