@@ -7,8 +7,8 @@ Analyzer tool version **1.1.0** (baseline: 1.0.0). Branch `claude/peaceful-allen
 | Item | Value |
 |---|---|
 | Baseline commit | `f1de9ce` (repository HEAD when the audit started; analyzer tool version 1.0.0) |
-| Baseline tag | `analyzer-baseline-v1.0.0-f1de9ce` (annotated, **local only — not pushed**; pushing a tag needs your approval) |
-| Rebuild the baseline | `git worktree add ../baseline analyzer-baseline-v1.0.0-f1de9ce && dotnet build ../baseline/CodeMetricsAnalyzer/CodeMetricsAnalyzer/CodeMetricsAnalyzer.csproj -c Release` |
+| Baseline tag | `analyzer-baseline-v1.0.0-f1de9ce` (annotated, created in the analysis sandbox; **could not be pushed** — the session's git proxy returns HTTP 403 for tag refs). Recreate it with `git tag analyzer-baseline-v1.0.0-f1de9ce f1de9ce && git push origin analyzer-baseline-v1.0.0-f1de9ce`; the commit `f1de9ce` itself is in the remote history. |
+| Rebuild the baseline | `git worktree add ../baseline f1de9ce && dotnet build ../baseline/CodeMetricsAnalyzer/CodeMetricsAnalyzer/CodeMetricsAnalyzer.csproj -c Release` |
 | Caveat | The tag marks the repo state at audit start. It is **not** proven to be the build the four instructors ran (OPEN-1). Nothing in this phase is attributed to the instructor version. |
 | Distinguishing outputs | v1.1.0 XML exports carry `<AnalyzerInfo Version="1.1.0+<git sha>"/>` and `<Configuration>`; v1.0.0 exports have neither. |
 
