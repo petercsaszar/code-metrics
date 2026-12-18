@@ -1,0 +1,163 @@
+
+### EXP-1a LCOM4 caller declared BEFORE callee (true=1)
+  CMA0003 L1: Class 'C' has a high LCOM4 score (1 components)
+
+### EXP-1b LCOM4 callee declared BEFORE caller, same semantics (true=1)
+  CMA0003 L1: Class 'C' has a high LCOM4 score (1 components)
+
+### EXP-1c LCOM4 chain X calls Y calls Z, declared Z,Y,X (true=1)
+  CMA0003 L1: Class 'C' has a high LCOM4 score (1 components)
+
+### EXP-1d LCOM4 star: A calls B and C; B,C declared first (true=1)
+  CMA0003 L1: Class 'C' has a high LCOM4 score (1 components)
+
+### EXP-1e LCOM4 star, A declared first (true=1)
+  CMA0003 L1: Class 'C' has a high LCOM4 score (1 components)
+
+### EXP-1f LCOM4 this.H() with H declared first (true=1)
+  CMA0003 L1: Class 'C' has a high LCOM4 score (1 components)
+
+### EXP-1g LCOM4 event handler wired by method group (call edge absent; arguably 1)
+  CMA0003 L1: Class 'C' has a high LCOM4 score (2 components)
+
+### EXP-1h LCOM4 4 instance methods touching nothing (4 by design)
+  CMA0003 L1: Class 'C' has a high LCOM4 score (4 components)
+
+### EXP-2a positional record, one explicit method using both props (true=1)
+  (no diagnostics)
+
+### EXP-2b control: plain class, TWO methods using both props (true=1)
+  CMA0003 L1: Class 'P' has a high LCOM4 score (1 components)
+  CMA0004 L1: Class 'P' has a high LCOM5 score (-0.00)
+
+### EXP-2c record struct
+  (no diagnostics)
+
+### EXP-2d record with NO explicit methods
+  (no diagnostics)
+
+### EXP-3a LCOM5 2 methods, 3 fields, none accessed (k/(k-1)=2.0)
+  CMA0004 L1: Class 'C' has a high LCOM5 score (2.00)
+
+### EXP-3b LCOM5 2 methods, 1 field, only M1 touches it (hand 1.0)
+  CMA0004 L1: Class 'C' has a high LCOM5 score (1.00)
+
+### EXP-3c LCOM5 2 methods both touching the only field (hand 0; note negative zero)
+  CMA0004 L1: Class 'C' has a high LCOM5 score (-0.00)
+
+### EXP-3d LCOM5 3 methods/2 fields M1{a} M2{b} M3{a,b}: (4-6)/(2-6)=0.5
+  CMA0004 L1: Class 'C' has a high LCOM5 score (0.50)
+
+### EXP-4a coupling, deps in canonical file a.cs (3 BCL types)
+  CMA0007 L1: 'C' has a high class coupling value (3)
+
+### EXP-4b identical code placed in NON-canonical file b.cs (should be 3)
+  CMA0007 L1: 'C' has a high class coupling value (3)
+
+### EXP-4c user part 'views/MainWindow.xaml.cs' + generated 'obj/.../MainWindow.g.cs' (generated sorts first)
+  CMA0003 L1: Class 'W' has a high LCOM4 score (3 components)
+  CMA0004 L1: Class 'W' has a high LCOM5 score (1.00)
+  CMA0007 L1: 'W' has a high class coupling value (0)
+
+### EXP-4d same, user file sorts first ('Views' < 'obj')
+  CMA0003 L1: Class 'W' has a high LCOM4 score (3 components)
+  CMA0004 L1: Class 'W' has a high LCOM5 score (1.00)
+  CMA0007 L1: 'W' has a high class coupling value (0)
+
+### EXP-5a coupling with 3 UNRESOLVED types (compilation errors ignored)
+  (compilation has 3 errors, analysis continues)
+  CMA0007 L1: 'C' has a high class coupling value (3)
+
+### EXP-5b coupling counts BCL types (List, Console, Math)
+  CMA0007 L1: 'C' has a high class coupling value (3)
+
+### EXP-5c coupling: 7 BCL types (Console, Math, Exception, InvalidOperationException, Func, Action, Random)
+  CMA0007 L1: 'C' has a high class coupling value (7)
+
+### EXP-6 CC by member kind: ctor, get, set, expr-bodied prop, indexer, operator, dtor, method w/ local fn+lambda
+  CMA0006 L2: Method 'C' has a high cyclomatic complexity (3)
+  CMA0006 L3: Method 'get' has a high cyclomatic complexity (2)
+  CMA0006 L3: Method 'set' has a high cyclomatic complexity (3)
+  CMA0006 L8: Method 'M' has a high cyclomatic complexity (3)
+
+### EXP-8 names in messages: generic class ctor and accessors
+  CMA0002 L1: Method 'G' has 5 parameters, which exceeds the defined threshold of -1
+  CMA0006 L1: Method 'set' has a high cyclomatic complexity (3)
+  CMA0006 L1: Method 'get' has a high cyclomatic complexity (2)
+  CMA0006 L1: Method 'G' has a high cyclomatic complexity (1)
+  CMA0007 L1: 'G' has a high class coupling value (0)
+
+### EXP-9 FPC scope: ext method, record/class primary ctor, operator, indexer, local fn
+  CMA0002 L1: Method 'Ext' has 3 parameters, which exceeds the defined threshold of -1
+  CMA0002 L4: Method 'M' has 0 parameters, which exceeds the defined threshold of -1
+
+### EXP-7a switch STATEMENT with default (conventional CC=3)
+  CMA0006 L1: Method 'M' has a high cyclomatic complexity (3)
+
+### EXP-7b switch EXPRESSION with discard arm, same logic (consistent would be 3)
+  CMA0006 L1: Method 'M' has a high cyclomatic complexity (3)
+
+### EXP-7c patterns and/or, when guards, catch-when, ??=  (what is counted?)
+  CMA0006 L1: Method 'M' has a high cyclomatic complexity (5)
+
+### EXP-7d baseline: empty method (1), if/else-if/else (3)
+  CMA0006 L1: Method 'E' has a high cyclomatic complexity (1)
+  CMA0006 L1: Method 'A' has a high cyclomatic complexity (3)
+
+### EXP-7e foreach + ?. + ?? (1 + foreach + ?. + ?? + ?. + ?? = 6)
+  (compilation has 1 errors, analysis continues)
+  CMA0006 L1: Method 'M' has a high cyclomatic complexity (6)
+
+### B-1 one bump: if{ if{ s1;s2;s3 } } (hand 4/189*10=0.21)
+  CMA0001 L1: Method 'M' has a high bumpy road score (0.21)
+
+### B-2 same, other brace style + blank lines + comments (invariant: 0.21)
+  CMA0001 L1: Method 'M' has a high bumpy road score (0.21)
+
+### B-3 same, inner statements packed on ONE line (formatting-sensitive: 0.05)
+  CMA0001 L1: Method 'M' has a high bumpy road score (0.21)
+
+### B-4 B-1 wrapped in lock (nesting hidden)
+  CMA0001 L1: Method 'M' has a high bumpy road score (0.21)
+
+### B-4b logic inside using block (hidden)
+  CMA0001 L1: Method 'M' has a high bumpy road score (0.54)
+
+### B-4c same logic without using (hand: 2 bumps, area 1 each: 2*(1+ln2)/18.9 = 0.18)
+  CMA0001 L1: Method 'M' has a high bumpy road score (0.54)
+
+### B-5 nesting inside lambda (not descended)
+  (no diagnostics)
+
+### B-6 top-level try{ if{..} } (try counts as a level; hand 0.05)
+  CMA0001 L1: Method 'M' has a high bumpy road score (0.16)
+
+### B-7 'keyboard' switch, 4 cases each with one if (hand 4*(1+ln4)/18.9=0.51)
+  CMA0001 L1: Method 'M' has a high bumpy road score (1.01)
+
+### B-8 two bumps, 2 lines each (hand 4*(1+ln2)/18.9=0.36)
+  CMA0001 L1: Method 'M' has a high bumpy road score (0.54)
+
+### B-9 saturation: 100 statements at depth 3
+  CMA0001 L1: Method 'M' has a high bumpy road score (10.00)
+
+### B-9b saturation: 4 regions x 25 statements at depth 2
+  CMA0001 L1: Method 'M' has a high bumpy road score (10.00)
+
+### B-10 else-if chain, nested if in each of 3 branches (hand 3*(1+ln3)/18.9=0.33)
+  CMA0001 L1: Method 'M' has a high bumpy road score (1.00)
+
+### B-11 flat / expression-bodied / empty methods: zero score is never emitted
+  (no diagnostics)
+
+### MI-1 Add(a,b){return a+b;} HV=8 CC=1 LOC=1: (171-5.2ln8-0.23)/171*100 = 93.54
+  CMA0005 L1: Method 'Add' has a low maintainability index (93.54)
+
+### MI-2 empty method (HV=0, CC=1, LOC=1): 99.87
+  CMA0005 L1: Method 'E' has a low maintainability index (99.87)
+
+### MI-3 abstract method: no body, no diagnostic
+  (no diagnostics)
+
+### MI-4 9-statement method with 3 decisions
+  CMA0005 L1: Method 'M' has a low maintainability index (62.68)
