@@ -1,4 +1,4 @@
-﻿using System.Collections.Immutable;
+using System.Collections.Immutable;
 using CodeMetricsAnalyzer.Analyzers;
 using System.CommandLine;
 using System.CommandLine.Invocation;
@@ -65,6 +65,27 @@ public class Program
             description: "Directory path for storing historical metrics. Defaults to '<report-output>/history' if report output is specified."
         );
 
+        var metricsOutputOption = new Option<string?>(
+            name: "--metrics-output",
+            description: "Write a structured JSON export of EVERY metric value of every entity (independent of thresholds), " +
+                         "with per-metric status (value / not_applicable / failed), entity ids, compilation health and the effective configuration. " +
+                         "With this option a failing project is recorded instead of aborting the run."
+        );
+
+        var configOption = new Option<string?>(
+            name: "--config",
+            description: "Path of the analyzer configuration JSON (same schema as appsettings.json). " +
+                         "Default: appsettings.json next to the executable. The effective configuration is recorded in every export."
+        );
+        configOption.AddValidator(result =>
+        {
+            var path = result.GetValueForOption(configOption);
+            if (path is not null && !System.IO.File.Exists(path))
+            {
+                result.ErrorMessage = $"The provided configuration file does not exist: {path}";
+            }
+        });
+
         var msbuildOption = new Option<string?>(
             name: "--msbuild-path",
             description: "Path to MSBuild installation to use."
@@ -85,6 +106,8 @@ public class Program
             outputOption,
             reportOutputOption,
             historyDirectoryOption,
+            metricsOutputOption,
+            configOption,
             msbuildOption
         };
 
@@ -97,7 +120,9 @@ public class Program
             var reportOutput = context.ParseResult.GetValueForOption(reportOutputOption);
             var historyDirectory = context.ParseResult.GetValueForOption(historyDirectoryOption);
             var msbuildPath = context.ParseResult.GetValueForOption(msbuildOption);
-            var analyzerConfiguration = await LoadAppSettingsAsync(cancellationToken);
+            var metricsOutput = context.ParseResult.GetValueForOption(metricsOutputOption);
+            var configPath = context.ParseResult.GetValueForOption(configOption);
+            var analyzerConfiguration = await LoadAppSettingsAsync(configPath, cancellationToken);
 
             var options = new AnalyzeCommandOptions
             {
@@ -106,6 +131,8 @@ public class Program
                 ReportOutput = reportOutput,
                 HistoryDirectory = historyDirectory,
                 MSBuildPath = msbuildPath,
+                MetricsOutput = metricsOutput,
+                ConfigurationSource = configPath is null ? "appsettings.json (next to executable)" : System.IO.Path.GetFileName(configPath),
                 AnalyzerConfiguration = analyzerConfiguration
             };
 
@@ -116,8 +143,14 @@ public class Program
         return command;
     }
 
-    private static async Task<AnalyzerConfiguration> LoadAppSettingsAsync(CancellationToken cancellationToken = default)
+    private static async Task<AnalyzerConfiguration> LoadAppSettingsAsync(string? configPath, CancellationToken cancellationToken = default)
     {
+        if (configPath is not null)
+        {
+            var custom = JsonSerializer.Deserialize<AnalyzerConfiguration>(await File.ReadAllTextAsync(configPath, cancellationToken));
+            return custom ?? throw new Exception($"Error loading configuration file {configPath}.");
+        }
+
         var directory = new FileInfo(Assembly.GetExecutingAssembly().Location).Directory?.FullName;
         if (directory is null)
         {

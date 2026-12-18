@@ -1,4 +1,5 @@
-﻿using CodeMetricsAnalyzer.Analyzers;
+using CodeMetricsAnalyzer.Analyzers;
+using CodeMetricsAnalyzer.Analyzers.Measurements;
 using CodeMetricsAnalyzer.ResultExporter;
 using CodeMetricsAnalyzer.ResultExporter.DTOs;
 using Microsoft.Build.Locator;
@@ -23,6 +24,8 @@ namespace CodeMetricsAnalyzer.Commands.Analyze
         private readonly IResultExporter _resultExporter = new XmlResultExporter();
         private readonly HtmlReportGenerator _htmlReportGenerator = new HtmlReportGenerator();
         private MSBuildWorkspace? _workspace;
+        private readonly List<ProjectMetricsDto> _metricsProjects = new();
+        private DateTime _startedUtc;
 
         public AnalyzeCommand(AnalyzeCommandOptions options)
         {
@@ -31,14 +34,15 @@ namespace CodeMetricsAnalyzer.Commands.Analyze
 
         public async Task<int> RunAnalysisAsync(CancellationToken cancellationToken = default)
         {
+            _startedUtc = DateTime.UtcNow;
             try
             {
-                await AnalyzeAsync(cancellationToken);
-                return 0;
+                return await AnalyzeAsync(cancellationToken);
             }
             catch (WorkspaceDiagnosticsException)
             {
                 WriteWorkspaceDiagnostics();
+                await TryWriteFailedMetricsExportAsync("workspace could not be opened (workspace failure diagnostics)", cancellationToken);
                 return 1;
             }
             catch (Exception e)
@@ -46,11 +50,13 @@ namespace CodeMetricsAnalyzer.Commands.Analyze
                 // TODO better error handling/logging
                 ConsoleWriteLineWithColor(ConsoleColor.Red, e.Message);
                 Console.WriteLine("Try defining the MSBuild path using the --msbuild-path option.");
+                await TryWriteFailedMetricsExportAsync(Describe(e), cancellationToken);
                 return 2;
             }
         }
 
-        private async Task AnalyzeAsync(CancellationToken cancellationToken = default)
+        /// <returns>0 = finished (inspect the metrics export "status" for completeness); 3 = no project could be analyzed.</returns>
+        private async Task<int> AnalyzeAsync(CancellationToken cancellationToken = default)
         {
             CreateWorkspace();
 
@@ -59,6 +65,18 @@ namespace CodeMetricsAnalyzer.Commands.Analyze
             var results = (await AnalyzeAsync(analyzers, cancellationToken)).ToList();
 
             WriteAnalysisResults(results);
+
+            int exitCode = 0;
+            if (_options.MetricsOutput is not null)
+            {
+                var export = BuildMetricsExport(failure: null);
+                await MetricsJsonExporter.ExportAsync(_options.MetricsOutput, export, cancellationToken);
+                ConsoleWriteLineWithColor(
+                    export.Status == "complete" ? ConsoleColor.Green : ConsoleColor.Yellow,
+                    $"Metrics export ({export.Status}): {_options.MetricsOutput}");
+                if (export.Status == "failed")
+                    exitCode = 3;
+            }
 
             if (_options.Output is not null)
             {
@@ -89,6 +107,8 @@ namespace CodeMetricsAnalyzer.Commands.Analyze
                     cancellationToken);
                 ConsoleWriteLineWithColor(ConsoleColor.Green, "HTML report generated successfully!");
             }
+
+            return exitCode;
         }
 
         private async Task<IEnumerable<ProjectDiagnosticsDto>> AnalyzeAsync(ImmutableArray<DiagnosticAnalyzer> analyzers, CancellationToken cancellationToken = default)
@@ -111,7 +131,7 @@ namespace CodeMetricsAnalyzer.Commands.Analyze
                 var project = await _workspace!.OpenProjectAsync(_options.Source.FullName, null, cancellationToken);
                 CheckForWorkspaceDiagnostics();
                 var result = await AnalyzeProjectAsync(project, analyzers, cancellationToken);
-                return [result];
+                return result is null ? [] : [result];
             }
         }
 
@@ -152,9 +172,11 @@ namespace CodeMetricsAnalyzer.Commands.Analyze
                     }
 
                     var result = await AnalyzeProjectAsync(project, analyzers, cancellationToken);
-                    results.Add(result);
-
-                    ConsoleWriteLineWithColor(ConsoleColor.Green, $"Analyzed: {project.Name}");
+                    if (result is not null)
+                    {
+                        results.Add(result);
+                        ConsoleWriteLineWithColor(ConsoleColor.Green, $"Analyzed: {project.Name}");
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -268,7 +290,7 @@ namespace CodeMetricsAnalyzer.Commands.Analyze
             }
         }
 
-        private static async Task<IEnumerable<ProjectDiagnosticsDto>> AnalyzeSolutionAsync(Solution solution, ImmutableArray<DiagnosticAnalyzer> analyzers, CancellationToken cancellationToken = default)
+        private async Task<IEnumerable<ProjectDiagnosticsDto>> AnalyzeSolutionAsync(Solution solution, ImmutableArray<DiagnosticAnalyzer> analyzers, CancellationToken cancellationToken = default)
         {
             var projectIds = solution
                 .GetProjectDependencyGraph()
@@ -292,13 +314,44 @@ namespace CodeMetricsAnalyzer.Commands.Analyze
 
                 var result = await AnalyzeProjectAsync(project, analyzers, cancellationToken);
 
-                results.Add(result);
+                if (result is not null)
+                    results.Add(result);
             }
 
             return results;
         }
 
-        private static async Task<ProjectDiagnosticsDto> AnalyzeProjectAsync(Project project, ImmutableArray<DiagnosticAnalyzer> analyzers, CancellationToken cancellationToken = default)
+        /// <summary>
+        /// Analyzes one project. Without --metrics-output a failure aborts the run (historic behaviour). With it, a
+        /// failing project is recorded as "failed" in the metrics export and the run continues with the others, so a
+        /// single broken project can neither abort a batch nor be silently mistaken for a project without findings.
+        /// </summary>
+        private async Task<ProjectDiagnosticsDto?> AnalyzeProjectAsync(Project project, ImmutableArray<DiagnosticAnalyzer> analyzers, CancellationToken cancellationToken = default)
+        {
+            if (_options.MetricsOutput is null)
+                return await AnalyzeProjectCoreAsync(project, analyzers, null, cancellationToken);
+
+            var collector = new MetricsCollector();
+            var projectAnalyzers = AnalyzerFactory.CreateAnalyzers(_options.AnalyzerConfiguration, collector);
+            try
+            {
+                return await AnalyzeProjectCoreAsync(project, projectAnalyzers, collector, cancellationToken);
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                ConsoleWriteLineWithColor(ConsoleColor.Yellow, $"Warning: project {project.Name} failed: {e.GetType().Name}");
+                _metricsProjects.Add(new ProjectMetricsDto
+                {
+                    Name = project.Name,
+                    Path = RelativeToSolution(project.FilePath),
+                    Status = "failed",
+                    Failure = Describe(e)
+                });
+                return null;
+            }
+        }
+
+        private async Task<ProjectDiagnosticsDto> AnalyzeProjectCoreAsync(Project project, ImmutableArray<DiagnosticAnalyzer> analyzers, MetricsCollector? collector, CancellationToken cancellationToken)
         {
             var compilation = await project.GetCompilationAsync(cancellationToken);
             if (compilation == null)
@@ -309,6 +362,9 @@ namespace CodeMetricsAnalyzer.Commands.Analyze
             var compilationWithAnalyzers = new CompilationWithAnalyzers(compilation, analyzers, null as AnalyzerOptions);
 
             var diagnostics = await compilationWithAnalyzers.GetAnalyzerDiagnosticsAsync(analyzers, cancellationToken);
+
+            if (collector is not null)
+                _metricsProjects.Add(BuildProjectMetrics(project, compilation, collector, cancellationToken));
 
             return new ProjectDiagnosticsDto
             {
@@ -355,6 +411,155 @@ namespace CodeMetricsAnalyzer.Commands.Analyze
             Console.WriteLine();
 
             ConsoleWriteLineWithColor(ConsoleColor.Green, $"{diagnosticCount} {((diagnosticCount == 1) ? "diagnostic" : "diagnostics")} found");
+        }
+
+        // ----- structured metrics export -----
+
+        private string? RelativeToSolution(string? path)
+        {
+            if (string.IsNullOrEmpty(path))
+                return path;
+            var baseDirectory = Path.GetDirectoryName(_options.Source.FullName);
+            if (baseDirectory is null)
+                return path;
+            var relative = Path.GetRelativePath(baseDirectory, path);
+            return relative.StartsWith("..", StringComparison.Ordinal) ? path : relative.Replace('\\', '/');
+        }
+
+        private static string Describe(Exception e)
+        {
+            var message = e.Message.Replace('\r', ' ').Replace('\n', ' ');
+            return $"{e.GetType().Name}: {(message.Length > 300 ? message[..300] : message)}";
+        }
+
+        private ProjectMetricsDto BuildProjectMetrics(Project project, Compilation compilation, MetricsCollector collector, CancellationToken cancellationToken)
+        {
+            const int maxErrorLocations = 200;
+
+            var health = new CompilationHealthDto { SourceFiles = compilation.SyntaxTrees.Count() };
+            foreach (var diagnostic in compilation.GetDiagnostics(cancellationToken))
+            {
+                if (diagnostic.Severity == DiagnosticSeverity.Warning)
+                {
+                    health.Warnings++;
+                }
+                else if (diagnostic.Severity == DiagnosticSeverity.Error)
+                {
+                    health.Errors++;
+                    health.ErrorIds[diagnostic.Id] = health.ErrorIds.GetValueOrDefault(diagnostic.Id) + 1;
+                    if (health.ErrorLocations.Count < maxErrorLocations)
+                    {
+                        var span = diagnostic.Location.GetLineSpan();
+                        health.ErrorLocations.Add(new CompilationErrorDto
+                        {
+                            File = RelativeToSolution(span.Path),
+                            Line = span.StartLinePosition.Line + 1,
+                            Id = diagnostic.Id
+                        });
+                    }
+                    else
+                    {
+                        health.ErrorLocationsOmitted++;
+                    }
+                }
+            }
+
+            var entities = new Dictionary<string, EntityMetricsDto>(StringComparer.Ordinal);
+            var summary = new MeasurementSummaryDto();
+            foreach (var m in collector.Snapshot())
+            {
+                if (!entities.TryGetValue(m.Entity.Id, out var entity))
+                {
+                    entity = new EntityMetricsDto
+                    {
+                        Id = m.Entity.Id,
+                        Kind = m.Entity.Kind,
+                        Level = m.Entity.Level,
+                        Name = m.Entity.Name,
+                        ContainingType = m.Entity.ContainingType,
+                        File = RelativeToSolution(m.Entity.FilePath),
+                        StartLine = m.Entity.StartLine,
+                        EndLine = m.Entity.EndLine
+                    };
+                    entities.Add(entity.Id, entity);
+                    if (m.Entity.Level == "class") summary.ClassEntities++; else summary.MethodEntities++;
+                }
+
+                var value = new MetricValueDto
+                {
+                    Status = m.Status switch
+                    {
+                        MeasurementStatus.Value => "value",
+                        MeasurementStatus.Failed => "failed",
+                        _ => "not_applicable"
+                    },
+                    Value = m.Status == MeasurementStatus.Value ? m.Value : null,
+                    Reason = m.Reason,
+                    Attributes = m.Attributes is null ? null : new SortedDictionary<string, double>(m.Attributes.ToDictionary(kv => kv.Key, kv => kv.Value))
+                };
+                entity.Metrics[m.Metric] = value;
+
+                switch (m.Status)
+                {
+                    case MeasurementStatus.Value: summary.Values++; break;
+                    case MeasurementStatus.Failed: summary.Failed++; break;
+                    default: summary.NotApplicable++; break;
+                }
+            }
+
+            return new ProjectMetricsDto
+            {
+                Name = project.Name,
+                Path = RelativeToSolution(project.FilePath),
+                Status = health.Errors > 0 || summary.Failed > 0 ? "partial" : "complete",
+                Compilation = health,
+                Summary = summary,
+                Entities = entities.Values.OrderBy(e => e.Id, StringComparer.Ordinal).ToList()
+            };
+        }
+
+        private MetricsExportDto BuildMetricsExport(string? failure)
+        {
+            var finished = DateTime.UtcNow;
+            var configuration = ConfigurationSnapshot.Create(_options.AnalyzerConfiguration);
+
+            var projects = _metricsProjects.OrderBy(p => p.Name, StringComparer.Ordinal).ToList();
+            var analyzed = projects.Count(p => p.Status != "failed");
+            var status = failure is not null || analyzed == 0 ? "failed"
+                : projects.All(p => p.Status == "complete") ? "complete"
+                : "partial";
+
+            return new MetricsExportDto
+            {
+                AnalyzerVersion = ConfigurationSnapshot.GetAnalyzerVersion(),
+                Configuration = configuration,
+                ConfigurationSha256 = ConfigurationSnapshot.Hash(configuration),
+                Source = _options.Source.Name,
+                StartedUtc = _startedUtc,
+                FinishedUtc = finished,
+                DurationSeconds = Math.Round((finished - _startedUtc).TotalSeconds, 3),
+                Status = status,
+                Failure = failure ?? (analyzed == 0 ? "no project could be analyzed" : null),
+                WorkspaceDiagnostics = _workspace?.Diagnostics
+                    .Take(50)
+                    .Select(d => $"{d.Kind}: {(d.Message.Length > 300 ? d.Message[..300] : d.Message)}".Replace('\r', ' ').Replace('\n', ' '))
+                    .ToList() ?? new List<string>(),
+                Projects = projects
+            };
+        }
+
+        private async Task TryWriteFailedMetricsExportAsync(string failure, CancellationToken cancellationToken)
+        {
+            if (_options.MetricsOutput is null)
+                return;
+            try
+            {
+                await MetricsJsonExporter.ExportAsync(_options.MetricsOutput, BuildMetricsExport(failure), cancellationToken);
+            }
+            catch (Exception e)
+            {
+                ConsoleWriteLineWithColor(ConsoleColor.Red, $"Could not write the metrics export: {e.Message}");
+            }
         }
 
         public void Dispose()

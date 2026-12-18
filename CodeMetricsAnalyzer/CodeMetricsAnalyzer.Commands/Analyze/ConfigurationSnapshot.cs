@@ -39,6 +39,19 @@ namespace CodeMetricsAnalyzer.Commands.Analyze
             return result;
         }
 
+        /// <summary>SHA-256 (lower-case hex) of the canonical JSON of the snapshot (sections and settings sorted by name).</summary>
+        public static string Hash(IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> snapshot)
+        {
+            var canonical = new SortedDictionary<string, SortedDictionary<string, string>>(StringComparer.Ordinal);
+            foreach (var section in snapshot)
+                canonical[section.Key] = new SortedDictionary<string, string>(
+                    section.Value.ToDictionary(kv => kv.Key, kv => kv.Value), StringComparer.Ordinal);
+
+            var json = System.Text.Json.JsonSerializer.Serialize(canonical);
+            var bytes = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(json));
+            return Convert.ToHexString(bytes).ToLowerInvariant();
+        }
+
         public static string GetAnalyzerVersion()
         {
             var assembly = Assembly.GetEntryAssembly() ?? typeof(ConfigurationSnapshot).Assembly;

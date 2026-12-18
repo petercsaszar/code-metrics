@@ -1,0 +1,41 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<CodeMetricsAnalyzer>
+  <AnalyzerInfo Version="1.2.0+83d825a80af3d66d699f6e9d3b4a465a23a7d164" />
+  <Configuration>
+    <BumpyRoadAnalysis BumpynessThreshold="2" />
+    <ClassCouplingAnalysis MaximumClassCoupling="15" />
+    <CyclomaticComplexityAnalysis MaximumComplexity="6" />
+    <FunctionParameterCountAnalysis ParameterCountThreshold="4" />
+    <LCOM4Analysis CohesionThreshold="4" MinimumMemberCount="1" MinimumMethodCount="2" />
+    <LCOM5Analysis CohesionThreshold="0.5" MinimumMemberCount="1" MinimumMethodCount="2" />
+    <MaintainabilityIndexAnalysis MinimumMaintainabilityIndex="65" />
+  </Configuration>
+  <CodeAnalysis>
+    <Summary>
+      <Diagnostic Id="CMA0002" Title="Method has too many parameters" Count="1">
+        <Description>This method has too many parameters, making it harder to understand and maintain.</Description>
+      </Diagnostic>
+      <Diagnostic Id="CMA0004" Title="Lack of Cohesion of Methods (LCOM5)" Count="1">
+        <Description>This class has a high LCOM5 score, indicating low cohesion. Consider refactoring.</Description>
+      </Diagnostic>
+    </Summary>
+    <Projects>
+      <Project Name="Tiny" FilePath="/tmp/claude-0/s/054096928711/scratchpad/e2e/Tiny/Tiny.csproj">
+        <Diagnostics>
+          <Diagnostic Id="CMA0002">
+            <Severity>Warning</Severity>
+            <Message>Method 'Mul' has 5 parameters, which exceeds the defined threshold of 4</Message>
+            <FilePath>/tmp/claude-0/s/054096928711/scratchpad/e2e/Tiny/A.cs</FilePath>
+            <Location Line="7" Character="16" />
+          </Diagnostic>
+          <Diagnostic Id="CMA0004">
+            <Severity>Warning</Severity>
+            <Message>Class 'Calc' has a high LCOM5 score (1.25)</Message>
+            <FilePath>/tmp/claude-0/s/054096928711/scratchpad/e2e/Tiny/A.cs</FilePath>
+            <Location Line="3" Character="16" />
+          </Diagnostic>
+        </Diagnostics>
+      </Project>
+    </Projects>
+  </CodeAnalysis>
+</CodeMetricsAnalyzer>
