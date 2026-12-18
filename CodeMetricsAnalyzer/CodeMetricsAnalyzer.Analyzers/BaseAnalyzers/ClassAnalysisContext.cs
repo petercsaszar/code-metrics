@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -16,6 +17,7 @@ namespace CodeMetricsAnalyzer.Analyzers.BaseAnalyzers
     {
         private readonly IReadOnlyDictionary<SyntaxTree, SemanticModel> _models;
         private readonly CompilationAnalysisContext _compilationContext;
+        private readonly HashSet<SyntaxTree> _authoredTrees;
 
         internal ClassAnalysisContext(
             INamedTypeSymbol typeSymbol,
@@ -25,6 +27,7 @@ namespace CodeMetricsAnalyzer.Analyzers.BaseAnalyzers
         {
             TypeSymbol = typeSymbol;
             Declarations = declarations;
+            _authoredTrees = new HashSet<SyntaxTree>(declarations.Select(d => d.SyntaxTree));
             _models = models;
             _compilationContext = compilationContext;
         }
@@ -35,6 +38,19 @@ namespace CodeMetricsAnalyzer.Analyzers.BaseAnalyzers
         public IReadOnlyList<TypeDeclarationSyntax> Declarations { get; }
 
         public TypeDeclarationSyntax Declaration => Declarations[0];
+
+        /// <summary>
+        /// True when the symbol is written by the author of the type: not compiler-synthesised and declared in a
+        /// hand-written syntax tree of this compilation. Members that live only in generated parts of a partial type
+        /// (designer / XAML-generated code, source generators) are not "student-authored" and are excluded from every
+        /// class-level measurement, symmetrically with how the analyzer host already skips generated trees.
+        /// </summary>
+        public bool IsAuthored(ISymbol symbol) =>
+            !symbol.IsImplicitlyDeclared &&
+            symbol.DeclaringSyntaxReferences.Any(r => _authoredTrees.Contains(r.SyntaxTree));
+
+        /// <summary>True when the syntax tree contains a hand-written declaration of this type.</summary>
+        public bool IsAuthoredTree(SyntaxTree tree) => _authoredTrees.Contains(tree);
 
         public CancellationToken CancellationToken => _compilationContext.CancellationToken;
 

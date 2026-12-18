@@ -1,0 +1,83 @@
+{
+ "_comment": "Predicted output of the 49 Phase-2 experiments on the corrected analyzer (v1.1.0), written BEFORE running them. Experiments not listed are predicted IDENTICAL to expected_output_f1de9ce.txt. Line order inside one experiment is not significant. Values for Bumpy Road follow the per-statement model: score = 10*area*(1+ln(regions))/189. AMENDED for v1.2.0 (policy decisions of 2026-12: generated code excluded from student-authored analysis; CC counts every conditional branch construct; expression-bodied properties/indexers analysed). The four amended entries (EXP-4c, 4d, 6, 7c) are hand derivations written after the policy decision (1 + and + or + case + guard + catch + filter + ??= + 2 ifs = 10; W user part: 2 methods, 1 field => LCOM4 2, LCOM5 (1-2)/(1-2)=1.00; P2: 1+&&+?: = 3; indexer: 1+?: = 2), not blind pre-registrations. The original v1.1.0 file is kept as preregistered_expectations.json.",
+ "changed": {
+  "EXP-1b": [
+   "CMA0003 L1: Class 'C' has a high LCOM4 score (1 components)"
+  ],
+  "EXP-1c": [
+   "CMA0003 L1: Class 'C' has a high LCOM4 score (1 components)"
+  ],
+  "EXP-1d": [
+   "CMA0003 L1: Class 'C' has a high LCOM4 score (1 components)"
+  ],
+  "EXP-1f": [
+   "CMA0003 L1: Class 'C' has a high LCOM4 score (1 components)"
+  ],
+  "EXP-2a": [],
+  "EXP-2c": [],
+  "EXP-2d": [],
+  "EXP-4b": [
+   "CMA0007 L1: 'C' has a high class coupling value (3)"
+  ],
+  "EXP-4c": [
+   "CMA0003 L1: Class 'W' has a high LCOM4 score (2 components)",
+   "CMA0004 L1: Class 'W' has a high LCOM5 score (1.00)",
+   "CMA0007 L1: 'W' has a high class coupling value (0)"
+  ],
+  "EXP-7b": [
+   "CMA0006 L1: Method 'M' has a high cyclomatic complexity (3)"
+  ],
+  "B-3": [
+   "CMA0001 L1: Method 'M' has a high bumpy road score (0.21)"
+  ],
+  "B-4": [
+   "CMA0001 L1: Method 'M' has a high bumpy road score (0.21)"
+  ],
+  "B-4b": [
+   "CMA0001 L1: Method 'M' has a high bumpy road score (0.54)"
+  ],
+  "B-4c": [
+   "CMA0001 L1: Method 'M' has a high bumpy road score (0.54)"
+  ],
+  "B-6": [
+   "CMA0001 L1: Method 'M' has a high bumpy road score (0.16)"
+  ],
+  "B-7": [
+   "CMA0001 L1: Method 'M' has a high bumpy road score (1.01)"
+  ],
+  "B-8": [
+   "CMA0001 L1: Method 'M' has a high bumpy road score (0.54)"
+  ],
+  "B-10": [
+   "CMA0001 L1: Method 'M' has a high bumpy road score (1.00)"
+  ],
+  "EXP-4d": [
+   "CMA0003 L1: Class 'W' has a high LCOM4 score (2 components)",
+   "CMA0004 L1: Class 'W' has a high LCOM5 score (1.00)",
+   "CMA0007 L1: 'W' has a high class coupling value (0)"
+  ],
+  "EXP-6": [
+   "CMA0006 L2: Method 'C' has a high cyclomatic complexity (3)",
+   "CMA0006 L3: Method 'get' has a high cyclomatic complexity (2)",
+   "CMA0006 L3: Method 'set' has a high cyclomatic complexity (3)",
+   "CMA0006 L4: Method 'P2' has a high cyclomatic complexity (3)",
+   "CMA0006 L5: Method 'this' has a high cyclomatic complexity (2)",
+   "CMA0006 L8: Method 'M' has a high cyclomatic complexity (3)"
+  ],
+  "EXP-7c": [
+   "CMA0006 L1: Method 'M' has a high cyclomatic complexity (10)"
+  ]
+ },
+ "rationale": {
+  "EXP-1b/1c/1d/1f": "LCOM4 call edges made symmetric: the true value is 1 in every declaration order.",
+  "EXP-2a/2c/2d": "compiler-synthesised record members no longer count; fewer than 2 author-written methods => class not analysed.",
+  "EXP-4b": "executable code of every hand-written partial part is analysed.",
+  "EXP-4c": "partial type with a generated, lexically-first part is now analysed (same content as EXP-4d).",
+  "EXP-7b": "unguarded discard arm of a switch expression is a catch-all like 'default'.",
+  "B-3/B-4": "per-statement area: 4 statements of depth 2 => 4*10/189 = 0.21; lock wrapper transparent.",
+  "B-4b/B-4c/B-8": "two compact regions with if+2 statements = 3 each: 6*(1+ln2)*10/189 = 0.54.",
+  "B-6": "try{ if(a){s;s} }: if + 2 statements at depth 2 = 3 => 30/189 = 0.16.",
+  "B-7": "4 regions, each if + inner statement = 2: 8*(1+ln4)*10/189 = 1.01.",
+  "B-10": "3 regions of area 3: 9*(1+ln3)*10/189 = 1.00."
+ }
+}

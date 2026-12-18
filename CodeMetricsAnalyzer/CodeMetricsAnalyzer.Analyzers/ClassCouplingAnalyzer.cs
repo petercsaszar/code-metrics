@@ -27,10 +27,21 @@ namespace CodeMetricsAnalyzer.Analyzers
 
             var coupledTypes = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
 
-            AddCoupledType(coupledTypes, classSymbol.BaseType);
+            // Only the base class / interfaces the author wrote in a hand-written base list count. Plumbing that a
+            // designer or source generator adds to its own partial part (e.g. IComponentConnector) is not
+            // part of the student's design. Implicit bases (object, ValueType, Enum) are never in a base list.
+            foreach (var declaration in context.Declarations)
+            {
+                if (declaration.BaseList == null)
+                    continue;
 
-            foreach (var implementedInterface in classSymbol.Interfaces)
-                AddCoupledType(coupledTypes, implementedInterface);
+                var baseModel = context.GetSemanticModel(declaration.SyntaxTree);
+                foreach (var baseType in declaration.BaseList.Types)
+                {
+                    var typeInfo = baseModel.GetTypeInfo(baseType.Type, context.CancellationToken);
+                    AddCoupledType(coupledTypes, typeInfo.Type);
+                }
+            }
 
             foreach (var typeParameter in classSymbol.TypeParameters)
             {
@@ -39,10 +50,18 @@ namespace CodeMetricsAnalyzer.Analyzers
             }
 
             foreach (var attribute in classSymbol.GetAttributes())
-                AddCoupledType(coupledTypes, attribute.AttributeClass);
+            {
+                if (IsAuthoredAttribute(context, attribute))
+                    AddCoupledType(coupledTypes, attribute.AttributeClass);
+            }
 
             foreach (var member in classSymbol.GetMembers())
             {
+                // Synthesised members (record Equals/ToString/PrintMembers/Clone/Deconstruct, auto-property
+                // backing fields, default constructors) and members of generated parts are not student-authored.
+                if (!context.IsAuthored(member))
+                    continue;
+
                 var field = member as IFieldSymbol;
                 if (field != null)
                 {
@@ -113,6 +132,12 @@ namespace CodeMetricsAnalyzer.Analyzers
 
                 context.ReportDiagnostic(diagnostic);
             }
+        }
+
+        private static bool IsAuthoredAttribute(ClassAnalysisContext context, AttributeData attribute)
+        {
+            var tree = attribute.ApplicationSyntaxReference?.SyntaxTree;
+            return tree != null && context.IsAuthoredTree(tree);
         }
 
         private void CollectCoupledTypesFromDeclaration(

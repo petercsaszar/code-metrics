@@ -8,41 +8,60 @@ namespace CodeMetricsAnalyzer.Analyzers
 {
     public static class MetricsHelper
     {
-        public static bool HasConditionalLogic(IOperation operation)
+        public static bool HasConditionalLogic(IOperation operation) => DecisionPoints(operation) > 0;
+
+        /// <summary>
+        /// Number of decision points (conditional control-flow branches) introduced by this single operation.
+        /// <para>
+        /// COUNTING CONVENTION (project convention, documented in docs/research/METRIC_CONVENTIONS.md): every construct
+        /// that creates a conditional branch counts +1, so that equivalent spellings of the same logic score the same:
+        /// <c>if</c>/<c>?:</c>, loops, non-default <c>case</c> labels and switch-expression arms, <c>catch</c>,
+        /// <c>??</c> and <c>??=</c>, <c>?.</c>, <c>&amp;&amp;</c>/<c>||</c>, the pattern combinators <c>and</c>/<c>or</c>,
+        /// and every guard (<c>when</c> on a case label, switch-expression arm or catch filter). An unconditional
+        /// catch-all (<c>default</c>, <c>_</c>, <c>var x</c>) and negation (<c>not</c>) do not count.
+        /// </para>
+        /// </summary>
+        public static int DecisionPoints(IOperation operation)
         {
             switch (operation.Kind)
             {
                 // Switch-expression arm: the unguarded catch-all arm (`_ =>`, `var x =>`) is the
                 // "else"/default path and, like a switch statement's `default`, is not a decision point.
+                // A guard is an additional, separate decision.
                 case OperationKind.SwitchExpressionArm:
                     var arm = (ISwitchExpressionArmOperation)operation;
-                    return !(arm.Guard == null && IsCatchAllPattern(arm.Pattern));
+                    return (IsCatchAllPattern(arm.Pattern) ? 0 : 1) + (arm.Guard != null ? 1 : 0);
 
                 case OperationKind.CatchClause:
+                    return 1 + (((ICatchClauseOperation)operation).Filter != null ? 1 : 0);
+
                 case OperationKind.Coalesce:
+                case OperationKind.CoalesceAssignment:
                 case OperationKind.Conditional:
                 case OperationKind.ConditionalAccess:
                 case OperationKind.Loop:
-                    return true;
+                    return 1;
 
                 // Count case clauses except default — default is the "else" path in McCabe's model.
-                // An unguarded catch-all label (`case _:`, `case var x:`) is the same default path.
+                // An unguarded catch-all label (`case var x:`) is the same default path.
                 case OperationKind.CaseClause:
                     if (operation is IDefaultCaseClauseOperation)
-                        return false;
-                    if (operation is IPatternCaseClauseOperation patternClause &&
-                        patternClause.Guard == null &&
-                        IsCatchAllPattern(patternClause.Pattern))
-                        return false;
-                    return true;
+                        return 0;
+                    if (operation is IPatternCaseClauseOperation patternClause)
+                        return (IsCatchAllPattern(patternClause.Pattern) ? 0 : 1) + (patternClause.Guard != null ? 1 : 0);
+                    return 1;
 
                 case OperationKind.BinaryOperator:
                     var binaryOp = (IBinaryOperation)operation;
                     return binaryOp.OperatorKind == BinaryOperatorKind.ConditionalAnd ||
-                           binaryOp.OperatorKind == BinaryOperatorKind.ConditionalOr;
+                           binaryOp.OperatorKind == BinaryOperatorKind.ConditionalOr ? 1 : 0;
+
+                // `x is > 0 and < 10` / `x is 5 or 6`: the pattern forms of && / ||.
+                case OperationKind.BinaryPattern:
+                    return 1;
 
                 default:
-                    return false;
+                    return 0;
             }
         }
 
@@ -67,8 +86,7 @@ namespace CodeMetricsAnalyzer.Analyzers
                 if (op.IsImplicit)
                     continue;
 
-                if (HasConditionalLogic(op))
-                    cyclomaticComplexity++;
+                cyclomaticComplexity += DecisionPoints(op);
             }
 
             return cyclomaticComplexity;
@@ -245,6 +263,17 @@ namespace CodeMetricsAnalyzer.Analyzers
             IOperation rootOperation,
             HashSet<ISymbol> accessedMembers,
             INamedTypeSymbol containingType)
+            => CollectMemberAccesses(rootOperation, accessedMembers, containingType, isTracked: null);
+
+        /// <param name="isTracked">
+        /// Optional filter deciding which members of the type participate in the measurement (the analyzers
+        /// pass "written by the author": generated parts of a partial type are not part of the student's design).
+        /// </param>
+        public static void CollectMemberAccesses(
+            IOperation rootOperation,
+            HashSet<ISymbol> accessedMembers,
+            INamedTypeSymbol containingType,
+            System.Func<ISymbol, bool> isTracked)
         {
             foreach (var op in rootOperation.DescendantsAndSelf())
             {
@@ -252,6 +281,7 @@ namespace CodeMetricsAnalyzer.Analyzers
                 {
                     if (!fieldRef.Field.IsStatic &&
                         !fieldRef.Field.IsImplicitlyDeclared &&
+                        (isTracked == null || isTracked(fieldRef.Field)) &&
                         SymbolEqualityComparer.Default.Equals(
                             fieldRef.Field.ContainingType.OriginalDefinition,
                             containingType.OriginalDefinition))
@@ -264,6 +294,7 @@ namespace CodeMetricsAnalyzer.Analyzers
                     if (!propRef.Property.IsStatic &&
                         !propRef.Property.IsIndexer &&
                         !propRef.Property.IsImplicitlyDeclared &&
+                        (isTracked == null || isTracked(propRef.Property)) &&
                         SymbolEqualityComparer.Default.Equals(
                             propRef.Property.ContainingType.OriginalDefinition,
                             containingType.OriginalDefinition))
@@ -281,10 +312,17 @@ namespace CodeMetricsAnalyzer.Analyzers
         /// double-counting alongside their corresponding property.
         /// </summary>
         public static int GetTrackedMemberCount(INamedTypeSymbol typeSymbol)
+            => GetTrackedMemberCount(typeSymbol, isTracked: null);
+
+        /// <param name="isTracked">Optional filter (see <see cref="CollectMemberAccesses(IOperation, HashSet{ISymbol}, INamedTypeSymbol, System.Func{ISymbol, bool})"/>).</param>
+        public static int GetTrackedMemberCount(INamedTypeSymbol typeSymbol, System.Func<ISymbol, bool> isTracked)
         {
             int count = 0;
             foreach (var member in typeSymbol.GetMembers())
             {
+                if (isTracked != null && !isTracked(member))
+                    continue;
+
                 if (member is IFieldSymbol field && !field.IsStatic && !field.IsImplicitlyDeclared)
                     count++;
                 else if (member is IPropertySymbol property && !property.IsStatic && !property.IsIndexer

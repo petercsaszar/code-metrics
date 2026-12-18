@@ -187,7 +187,9 @@ public class PartialTypeRegressionTests
     {
         // The synthesised PrintMembers(StringBuilder) must not couple every record to StringBuilder.
         // Hand count for `record P(int X) { }`: no coupled types.
-        var d = await Run(Coupling(), DiagnosticIdentifiers.ClassCoupling, ("P.cs", "record P(int X) { }"));
+        var everything = new ClassCouplingAnalyzer(new AnalyzerConfiguration
+        { ClassCouplingAnalysis = new ClassCouplingAnalysisConfiguration { MaximumClassCoupling = -1 } });
+        var d = await Run(everything, DiagnosticIdentifiers.ClassCoupling, ("P.cs", "record P(int X) { }"));
         Assert.Equal(0, RoslynTestHelper.MetricValue(Assert.Single(d)));
     }
 }

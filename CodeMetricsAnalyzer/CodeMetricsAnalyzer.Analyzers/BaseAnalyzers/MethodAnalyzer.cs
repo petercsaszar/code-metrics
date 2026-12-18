@@ -23,7 +23,11 @@ namespace CodeMetricsAnalyzer.Analyzers.BaseAnalyzers
                 SyntaxKind.ConstructorDeclaration,
                 SyntaxKind.GetAccessorDeclaration,
                 SyntaxKind.SetAccessorDeclaration,
-                SyntaxKind.InitAccessorDeclaration);
+                SyntaxKind.InitAccessorDeclaration,
+                // Expression-bodied properties/indexers (`int P => ...;`) are an accessor spelled without braces
+                // and must be measured exactly like `get { return ...; }` (CC convention, 2026-12).
+                SyntaxKind.PropertyDeclaration,
+                SyntaxKind.IndexerDeclaration);
         }
 
         protected abstract void AnalyzeMethod(SyntaxNodeAnalysisContext context);
@@ -62,6 +66,20 @@ namespace CodeMetricsAnalyzer.Analyzers.BaseAnalyzers
                     expressionBody = accessor.ExpressionBody;
                     parameterList = null;
                     return body != null || expressionBody != null;
+
+                case PropertyDeclarationSyntax property when property.ExpressionBody != null:
+                    identifier = property.Identifier;
+                    body = null;
+                    expressionBody = property.ExpressionBody;
+                    parameterList = null;
+                    return true;
+
+                case IndexerDeclarationSyntax indexer when indexer.ExpressionBody != null:
+                    identifier = indexer.ThisKeyword;
+                    body = null;
+                    expressionBody = indexer.ExpressionBody;
+                    parameterList = null;
+                    return true;
 
                 default:
                     identifier = default(SyntaxToken);
@@ -114,6 +132,12 @@ namespace CodeMetricsAnalyzer.Analyzers.BaseAnalyzers
                         return model.GetOperation(accessor.ExpressionBody.Expression, cancellationToken);
                     return null;
                 }
+
+                case PropertyDeclarationSyntax property when property.ExpressionBody?.Expression != null:
+                    return model.GetOperation(property.ExpressionBody.Expression, cancellationToken);
+
+                case IndexerDeclarationSyntax indexer when indexer.ExpressionBody?.Expression != null:
+                    return model.GetOperation(indexer.ExpressionBody.Expression, cancellationToken);
 
                 default:
                     return null;

@@ -26,14 +26,14 @@ namespace CodeMetricsAnalyzer.Analyzers
             var typeSymbol = context.TypeSymbol;
 
             // Only non-static ordinary methods written by the author are meaningful for LCOM.
-            // Compiler-synthesised methods (record ToString/Equals/GetHashCode/PrintMembers/Clone/
+            // Compiler-synthesised and generated-part methods (record ToString/Equals/GetHashCode/PrintMembers/Clone/
             // Deconstruct, ...) are not part of the class design and would otherwise appear as
             // isolated graph nodes.
             var methods = typeSymbol.GetMembers().OfType<IMethodSymbol>()
-                .Where(m => m.MethodKind == MethodKind.Ordinary && !m.IsStatic && !m.IsImplicitlyDeclared)
+                .Where(m => m.MethodKind == MethodKind.Ordinary && !m.IsStatic && context.IsAuthored(m))
                 .ToList();
 
-            int memberCount = MetricsHelper.GetTrackedMemberCount(typeSymbol);
+            int memberCount = MetricsHelper.GetTrackedMemberCount(typeSymbol, context.IsAuthored);
 
             if (methods.Count < _config.LCOM4Analysis.MinimumMethodCount ||
                 memberCount < _config.LCOM4Analysis.MinimumMemberCount)
@@ -68,7 +68,7 @@ namespace CodeMetricsAnalyzer.Analyzers
                         rootOp = methodSemanticModel.GetOperation(methodNode.ExpressionBody.Expression);
 
                     if (rootOp != null)
-                        MetricsHelper.CollectMemberAccesses(rootOp, accessedMembers, typeSymbol);
+                        MetricsHelper.CollectMemberAccesses(rootOp, accessedMembers, typeSymbol, context.IsAuthored);
 
                     // Connect methods that call each other directly. LCOM4 is defined on the UNDIRECTED
                     // method graph, so the edge is added in both directions; a one-way edge would make

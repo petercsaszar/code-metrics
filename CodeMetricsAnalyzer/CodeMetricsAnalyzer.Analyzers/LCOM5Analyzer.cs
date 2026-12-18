@@ -28,12 +28,12 @@ namespace CodeMetricsAnalyzer.Analyzers
             // Only non-static ordinary methods written by the author are meaningful for LCOM
             // (compiler-synthesised record members are excluded).
             var methods = typeSymbol.GetMembers().OfType<IMethodSymbol>()
-                .Where(m => m.MethodKind == MethodKind.Ordinary && !m.IsStatic && !m.IsImplicitlyDeclared)
+                .Where(m => m.MethodKind == MethodKind.Ordinary && !m.IsStatic && context.IsAuthored(m))
                 .ToList();
 
             // l = number of tracked instance attributes (non-static explicit fields + properties).
             // Backing fields of auto-properties are excluded to avoid double-counting.
-            int l = MetricsHelper.GetTrackedMemberCount(typeSymbol);
+            int l = MetricsHelper.GetTrackedMemberCount(typeSymbol, context.IsAuthored);
             int k = methods.Count;
 
             if (k < _config.LCOM5Analysis.MinimumMethodCount || l < _config.LCOM5Analysis.MinimumMemberCount)
@@ -64,7 +64,7 @@ namespace CodeMetricsAnalyzer.Analyzers
                         rootOp = methodSemanticModel.GetOperation(syntax.ExpressionBody.Expression);
 
                     if (rootOp != null)
-                        MetricsHelper.CollectMemberAccesses(rootOp, accessedMembers, typeSymbol);
+                        MetricsHelper.CollectMemberAccesses(rootOp, accessedMembers, typeSymbol, context.IsAuthored);
                 }
 
                 methodAccesses[method] = accessedMembers;
