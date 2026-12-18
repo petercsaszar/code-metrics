@@ -29,8 +29,11 @@ public class CyclomaticComplexityRegressionTests
     [InlineData("int M(int x) { switch (x) { case 1: return 1; case 2: return 2; default: return 0; } }", 3)]
     // switch expression, same shape: 1 + arm 1 + arm 2 (discard arm not counted) = 3
     [InlineData("int M(int x) => x switch { 1 => 1, 2 => 2, _ => 0 };", 3)]
-    // statement-form discard label is the same catch-all as default: 1 + case 1 = 2
-    [InlineData("int M(int x) { switch (x) { case 1: return 1; case _: return 0; } }", 2)]
+    // (`case _:` is not valid C# in a switch statement - `_` would be an identifier - so the unguarded
+    //  catch-all label is spelled `case var _:`). Same catch-all as default: 1 + case 1 = 2
+    [InlineData("int M(int x) { switch (x) { case 1: return 1; case var _: return 0; } }", 2)]
+    // a guarded `var` label is a real decision point: 1 + case 1 + (case var y when ...) = 3 ; default not counted
+    [InlineData("int M(int x) { switch (x) { case 1: return 1; case var y when y > 5: return 2; default: return 0; } }", 3)]
     // a GUARDED discard arm is a real decision point: 1 + arm 1 + (_ when x > 5) = 3 ; final `_` not counted
     [InlineData("int M(int x) => x switch { 1 => 1, _ when x > 5 => 2, _ => 0 };", 3)]
     // `var` pattern without guard is also an unconditional catch-all: 1 + arm 1 = 2

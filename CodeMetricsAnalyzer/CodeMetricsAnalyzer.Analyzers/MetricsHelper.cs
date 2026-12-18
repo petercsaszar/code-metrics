@@ -12,7 +12,12 @@ namespace CodeMetricsAnalyzer.Analyzers
         {
             switch (operation.Kind)
             {
+                // Switch-expression arm: the unguarded catch-all arm (`_ =>`, `var x =>`) is the
+                // "else"/default path and, like a switch statement's `default`, is not a decision point.
                 case OperationKind.SwitchExpressionArm:
+                    var arm = (ISwitchExpressionArmOperation)operation;
+                    return !(arm.Guard == null && IsCatchAllPattern(arm.Pattern));
+
                 case OperationKind.CatchClause:
                 case OperationKind.Coalesce:
                 case OperationKind.Conditional:
@@ -21,8 +26,15 @@ namespace CodeMetricsAnalyzer.Analyzers
                     return true;
 
                 // Count case clauses except default — default is the "else" path in McCabe's model.
+                // An unguarded catch-all label (`case _:`, `case var x:`) is the same default path.
                 case OperationKind.CaseClause:
-                    return !(operation is IDefaultCaseClauseOperation);
+                    if (operation is IDefaultCaseClauseOperation)
+                        return false;
+                    if (operation is IPatternCaseClauseOperation patternClause &&
+                        patternClause.Guard == null &&
+                        IsCatchAllPattern(patternClause.Pattern))
+                        return false;
+                    return true;
 
                 case OperationKind.BinaryOperator:
                     var binaryOp = (IBinaryOperation)operation;
@@ -32,6 +44,17 @@ namespace CodeMetricsAnalyzer.Analyzers
                 default:
                     return false;
             }
+        }
+
+        /// <summary>
+        /// True for patterns that match every value: the discard pattern `_` and the `var x` declaration pattern.
+        /// </summary>
+        private static bool IsCatchAllPattern(IPatternOperation pattern)
+        {
+            if (pattern is IDiscardPatternOperation)
+                return true;
+
+            return pattern is IDeclarationPatternOperation declaration && declaration.MatchesNull;
         }
 
         public static int CalculateCyclomaticComplexity(IOperation operationRoot)
