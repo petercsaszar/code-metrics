@@ -61,12 +61,24 @@ public class XmlResultExporter : IResultExporter
             projects
         );
         
-        var document = new XDocument(
-            new XElement("CodeMetricsAnalyzer",
+        // Provenance: which analyzer version and which effective configuration produced this file.
+        var root = new XElement("CodeMetricsAnalyzer");
 
-                new XElement("CodeAnalysis", summaryElement, projectsElement)
-            )
-        );
+        if (arguments.AnalyzerVersion != null)
+            root.Add(new XElement("AnalyzerInfo", new XAttribute("Version", arguments.AnalyzerVersion)));
+
+        if (arguments.Configuration != null)
+        {
+            root.Add(new XElement(
+                "Configuration",
+                arguments.Configuration.Select(section => new XElement(
+                    section.Key,
+                    section.Value.Select(setting => new XAttribute(setting.Key, setting.Value))))));
+        }
+
+        root.Add(new XElement("CodeAnalysis", summaryElement, projectsElement));
+
+        var document = new XDocument(root);
 
         using (var fileStream = new FileStream(path, FileMode.Create))
         {

@@ -65,7 +65,9 @@ namespace CodeMetricsAnalyzer.Commands.Analyze
                 await _resultExporter.ExportResultsAsync(_options.Output, new ResultExporterArguments
                 {
                     ProjectDiagnostics = results,
-                    SolutionDirectory = Path.GetDirectoryName(_options.Source.FullName)
+                    SolutionDirectory = Path.GetDirectoryName(_options.Source.FullName),
+                    AnalyzerVersion = ConfigurationSnapshot.GetAnalyzerVersion(),
+                    Configuration = ConfigurationSnapshot.Create(_options.AnalyzerConfiguration)
                 }, cancellationToken);
             }
 

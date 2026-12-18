@@ -23,19 +23,19 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 _METHOD_PATTERNS: list[tuple[str, re.Pattern]] = [
     # CMA0001 – Bumpy Road:        "Method 'X' has a high bumpy road score (1.23)"
-    ("bumpy_road_score",       re.compile(r"Method '([^']+)' has a high bumpy road score \(([\d.]+)\)")),
+    ("bumpy_road_score",       re.compile(r"Method '([^']+)' has a high bumpy road score \((-?[\d.]+)\)")),
     # CMA0002 – FPC:               "Method 'X' has N parameters, which exceeds the defined threshold of M"
     ("parameter_count",        re.compile(r"Method '([^']+)' has (\d+) parameters")),
     # CMA0005 – Maintainability:   "Method 'X' has a low maintainability index (45.67)"
-    ("maintainability_index",  re.compile(r"Method '([^']+)' has a low maintainability index \(([\d.]+)\)")),
+    ("maintainability_index",  re.compile(r"Method '([^']+)' has a low maintainability index \((-?[\d.]+)\)")),
     # CMA0006 – Cyclomatic:        "Method 'X' has a high cyclomatic complexity (8)"
-    ("cyclomatic_complexity",  re.compile(r"Method '([^']+)' has a high cyclomatic complexity \(([\d.]+)\)")),
-    # CMA0003 – LCOM4 (class):     "Class 'X' has a high LCOM4 score (2.00)"
-    ("lcom4_score",            re.compile(r"Class '([^']+)' has a high LCOM4 score \(([\d.]+)\)")),
+    ("cyclomatic_complexity",  re.compile(r"Method '([^']+)' has a high cyclomatic complexity \((-?[\d.]+)\)")),
+    # CMA0003 – LCOM4 (class):     "Class 'X' has a high LCOM4 score (6 components)"
+    ("lcom4_score",            re.compile(r"Class '([^']+)' has a high LCOM4 score \((-?[\d.]+)(?: components)?\)")),
     # CMA0004 – LCOM5 (class):     "Class 'X' has a high LCOM5 score (0.75)"
-    ("lcom5_score",            re.compile(r"Class '([^']+)' has a high LCOM5 score \(([\d.]+)\)")),
+    ("lcom5_score",            re.compile(r"Class '([^']+)' has a high LCOM5 score \((-?[\d.]+)\)")),
     # CMA0007 – ClassCoupling:     "'X' has a high class coupling value (12)"
-    ("class_coupling",         re.compile(r"'([^']+)' has a high class coupling value \(([\d.]+)\)")),
+    ("class_coupling",         re.compile(r"'([^']+)' has a high class coupling value \((-?[\d.]+)\)")),
 ]
 
 
@@ -118,6 +118,12 @@ def parse_xml_output(xml_path: str) -> list[dict]:
             symbol = _parse_symbol_from_message(message)
             metric_name, metric_value = _parse_metric_from_message(message)
 
+            if metric_value is None and diag_id in KNOWN_DIAGNOSTIC_IDS:
+                # Never lose a metric value silently: the message format has probably changed.
+                logger.warning(
+                    "Could not parse metric value of %s from message %r (%s)", diag_id, message, xml_path
+                )
+
             records.append(
                 {
                     "diagnostic_id": diag_id,
@@ -169,11 +175,55 @@ THRESHOLDS = {
     }
 }
 
-def _passes_threshold(diagnostic: dict) -> bool:
+# Diagnostics emitted by CodeMetricsAnalyzer (see DiagnosticIdentifiers.cs)
+KNOWN_DIAGNOSTIC_IDS = frozenset(f"CMA000{i}" for i in range(1, 8))
+
+# Class-level diagnostics (LCOM4, LCOM5, Class Coupling); everything else is method-level.
+CLASS_LEVEL_DIAGNOSTIC_IDS = frozenset({"CMA0003", "CMA0004", "CMA0007"})
+
+_WARNED_WITHOUT_CONFIGURATION: set = set()
+
+
+def read_xml_thresholds(xml_path: str) -> dict | None:
+    """
+    Return the effective analyzer configuration recorded in an analyzer XML export
+    (``<Configuration><Section Setting="value" .../></Configuration>``) as
+    ``{section: {setting: number}}``, or ``None`` if the file has no such element
+    (exports produced by analyzer versions before 1.1.0) or cannot be read.
+    """
+    try:
+        root = ET.parse(xml_path).getroot()
+    except (ET.ParseError, OSError):
+        return None
+
+    configuration = root.find("Configuration")
+    if configuration is None:
+        return None
+
+    thresholds: dict = {}
+    for section in configuration:
+        values = {}
+        for key, raw in section.attrib.items():
+            try:
+                values[key] = float(raw) if "." in raw else int(raw)
+            except ValueError:
+                continue
+        thresholds[section.tag] = values
+    return thresholds
+
+
+def _passes_threshold(diagnostic: dict, thresholds: dict | None = None) -> bool:
     """
     Check if a diagnostic passes the configured thresholds.
     Returns True if the diagnostic should be included (i.e., it violates the threshold).
+
+    ``thresholds`` is the configuration the analyzer actually applied (see
+    :func:`read_xml_thresholds`); when omitted the module-level ``THRESHOLDS`` are used.
+    Comparison semantics mirror the C# analyzers: a diagnostic is a violation iff
+    value > threshold (Maintainability Index: value < threshold).
     """
+    if thresholds is None:
+        thresholds = THRESHOLDS
     metric_name = diagnostic.get("metric_name")
     metric_value = diagnostic.get("metric_value")
     diagnostic_id = diagnostic.get("diagnostic_id")
@@ -184,37 +234,37 @@ def _passes_threshold(diagnostic: dict) -> bool:
     
     # CMA0001 - Bumpy Road Analysis
     if diagnostic_id == "CMA0001" or metric_name == "bumpy_road_score":
-        threshold = THRESHOLDS["BumpyRoadAnalysis"]["BumpynessThreshold"]
-        return metric_value >= threshold
+        threshold = thresholds["BumpyRoadAnalysis"]["BumpynessThreshold"]
+        return metric_value > threshold
     
     # CMA0002 - Function Parameter Count Analysis
     if diagnostic_id == "CMA0002" or metric_name == "parameter_count":
-        threshold = THRESHOLDS["FunctionParameterCountAnalysis"]["ParameterCountThreshold"]
+        threshold = thresholds["FunctionParameterCountAnalysis"]["ParameterCountThreshold"]
         return metric_value > threshold
     
     # CMA0005 - Maintainability Index Analysis
     if diagnostic_id == "CMA0005" or metric_name == "maintainability_index":
-        threshold = THRESHOLDS["MaintainabilityIndexAnalysis"]["MinimumMaintainabilityIndex"]
+        threshold = thresholds["MaintainabilityIndexAnalysis"]["MinimumMaintainabilityIndex"]
         return metric_value < threshold
     
     # CMA0006 - Cyclomatic Complexity Analysis
     if diagnostic_id == "CMA0006" or metric_name == "cyclomatic_complexity":
-        threshold = THRESHOLDS["CyclomaticComplexityAnalysis"]["MaximumComplexity"]
+        threshold = thresholds["CyclomaticComplexityAnalysis"]["MaximumComplexity"]
         return metric_value > threshold
     
     # CMA0003 - LCOM4 Analysis
     if diagnostic_id == "CMA0003" or metric_name == "lcom4_score":
-        threshold = THRESHOLDS["LCOM4Analysis"]["CohesionThreshold"]
+        threshold = thresholds["LCOM4Analysis"]["CohesionThreshold"]
         return metric_value > threshold
     
     # CMA0004 - LCOM5 Analysis
     if diagnostic_id == "CMA0004" or metric_name == "lcom5_score":
-        threshold = THRESHOLDS["LCOM5Analysis"]["CohesionThreshold"]
+        threshold = thresholds["LCOM5Analysis"]["CohesionThreshold"]
         return metric_value > threshold
     
     # CMA0007 - Class Coupling Analysis
     if diagnostic_id == "CMA0007" or metric_name == "class_coupling":
-        threshold = THRESHOLDS["ClassCouplingAnalysis"]["MaximumClassCoupling"]
+        threshold = thresholds["ClassCouplingAnalysis"]["MaximumClassCoupling"]
         return metric_value > threshold
     
     # If we can't determine the threshold, include it
@@ -235,8 +285,8 @@ def _count_methods_and_classes(diagnostics: list) -> tuple[int, int]:
         
         diagnostic_id = diagnostic.get("diagnostic_id")
         
-        # LCOM4 and LCOM5 are class-level diagnostics
-        if diagnostic_id in ("CMA0003", "CMA0004"):
+        # LCOM4, LCOM5 and Class Coupling are class-level diagnostics
+        if diagnostic_id in CLASS_LEVEL_DIAGNOSTIC_IDS:
             classes.add(symbol)
         else:
             methods.add(symbol)

@@ -11,7 +11,7 @@
 	    <ToolCommandName>CodeMetricsAnalyzer</ToolCommandName>
 	    <PackageOutputPath>./nupkg</PackageOutputPath>
 	    <PackageId>ELTE.FI.CodeMetricsAnalyzer</PackageId>
-	    <Version>1.0.0</Version>
+	    <Version>1.1.0</Version>
 	    <Authors>Péter János Császár, Máté Cserép</Authors>
 	    <Company>ELTE Eötvös Loránd University</Company>
 	    <Copyright>Copyright © ELTE Eötvös Loránd University 2025</Copyright>

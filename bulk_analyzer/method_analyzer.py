@@ -59,6 +59,7 @@ try:
         _parse_metric_from_message,
         _parse_symbol_from_message,
         parse_xml_output,
+        read_xml_thresholds,
         THRESHOLDS,
         _passes_threshold,
         _count_methods_and_classes,
@@ -69,6 +70,7 @@ except ImportError:
         _parse_metric_from_message,
         _parse_symbol_from_message,
         parse_xml_output,
+        read_xml_thresholds,
         THRESHOLDS,
         _passes_threshold,
         _count_methods_and_classes,
@@ -447,7 +449,12 @@ def accumulate_xml_files(xml_dir: str | None = None) -> dict:
         total_methods, total_classes = _count_methods_and_classes(all_records)
         
         # Filter diagnostics by threshold
-        filtered_records = [d for d in all_records if _passes_threshold(d)]
+        xml_thresholds = read_xml_thresholds(xml_path)
+        if xml_thresholds is None:
+            logger.warning(
+                "%s has no embedded <Configuration> (analyzer < 1.1.0): filtering with legacy Python THRESHOLDS", xml_path
+            )
+        filtered_records = [d for d in all_records if _passes_threshold(d, xml_thresholds)]
         
         # Count filtered methods and classes
         filtered_methods, filtered_classes = _count_methods_and_classes(filtered_records)
@@ -520,7 +527,12 @@ def analyze_milestone(milestone_keywords=None) -> dict:
                 total_methods, total_classes = _count_methods_and_classes(all_diagnostics)
                 
                 # Filter diagnostics by threshold
-                filtered_diagnostics = [d for d in all_diagnostics if _passes_threshold(d)]
+                xml_thresholds = read_xml_thresholds(xml_path)
+                if xml_thresholds is None:
+                    logger.warning(
+                        "%s has no embedded <Configuration> (analyzer < 1.1.0): filtering with legacy Python THRESHOLDS", xml_path
+                    )
+                filtered_diagnostics = [d for d in all_diagnostics if _passes_threshold(d, xml_thresholds)]
                 
                 # Count filtered methods and classes
                 filtered_methods, filtered_classes = _count_methods_and_classes(filtered_diagnostics)

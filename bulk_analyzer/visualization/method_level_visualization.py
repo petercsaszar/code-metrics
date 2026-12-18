@@ -29,7 +29,7 @@ CLASS_METRICS = {
 }
 
 METHOD_MESSAGE_RE = re.compile(r"Method '([^']+)'.*?\(([-+]?[0-9]*\.?[0-9]+)\)")
-CLASS_MESSAGE_RE = re.compile(r"Class '([^']+)'.*?\(([-+]?[0-9]*\.?[0-9]+)\)")
+CLASS_MESSAGE_RE = re.compile(r"Class '([^']+)'.*?\(([-+]?[0-9]*\.?[0-9]+)(?: components)?\)")
 CLASS_COUPLING_MESSAGE_RE = re.compile(r"'([^']+)' has a high class coupling value \(([-+]?[0-9]*\.?[0-9]+)\)")
 MILESTONE_RE = re.compile(r"method_analysis_results_(\d+)")
 
