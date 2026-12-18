@@ -1,6 +1,6 @@
 # METRIC_VALIDATION — Phase 2: metric correctness audit
 
-Audited commit `f1de9ce` (+ docs only). **No analyzer source was modified.** Every behavioural claim marked **[X]** was reproduced by running the real analyzers on synthetic code: `docs/research/phase2_experiments/` (`dotnet run -c Release --project docs/research/phase2_experiments`; recorded output `expected_output_f1de9ce.txt`; experiment IDs below, e.g. EXP-1b). **[C]** = code reading only. **[L]** = literature statement recalled from memory, *not* verified online in this session (the sandbox cannot reach publisher sites) — each needs a citation check before it enters the paper.
+Audited commit `f1de9ce` (+ docs only). **No analyzer source was modified in Phase 2.** *Phase 2b update: the objective defects below (M1, M2, M3, M4a, M5b, M6a and the Python parser/threshold items) were fixed afterwards — see `IMPLEMENTATION_CHANGES.md`; this report describes the audited baseline v1.0.0.* Every behavioural claim marked **[X]** was reproduced by running the real analyzers on synthetic code: `docs/research/phase2_experiments/` (`dotnet run -c Release --project docs/research/phase2_experiments`; recorded output `expected_output_f1de9ce.txt`; experiment IDs below, e.g. EXP-1b). **[C]** = code reading only. **[L]** = literature statement recalled from memory, *not* verified online in this session (the sandbox cannot reach publisher sites) — each needs a citation check before it enters the paper.
 Severity/priority use the definitions in the research brief. Nothing here changes a metric definition or threshold; fixes are *proposals* awaiting your approval.
 
 ## 0. Summary: is each metric "the named metric"?
@@ -10,7 +10,7 @@ Severity/priority use the definitions in the research brief. Nothing here change
 | CMA0001 | Bumpy Road | **Project-specific quantitative adaptation** of a code-smell concept (not a published metric) | Formatting- and construct-sensitive; blind to nesting inside `lock/using/lambda/local fn`; saturates at 10 (M5) |
 | CMA0002 | Parameter count | Faithful simple count (excl. `this` receiver) | Scope gaps: primary ctors, indexers, operators, local fns (M8) |
 | CMA0003 | LCOM4 | Hitz & Montazeri definition **implemented incorrectly** (directed call edges) | Result depends on declaration order (M1); records inflated (M2) |
-| CMA0004 | LCOM5 | Henderson-Sellers formula **correct** (hand-verified EXP-3d) | Range is [0,2), not [0,1]; small-class guard too weak (M9) |
+| CMA0004 | LCOM5 | Henderson-Sellers formula **correct** (hand-verified EXP-3d) | Range is [0, k/(k−1)] ⊆ [0,2] (2.0 reached for k=2, EXP-3a), not [0,1]; small-class guard too weak (M9) |
 | CMA0005 | Maintainability Index | Microsoft-normalised formula **correct**; Halstead and LOC are project-specific operationalisations | Threshold 65 is on a different scale than its literature source (M7) |
 | CMA0006 | Cyclomatic complexity | McCabe-style decision counting with implementation conventions | Switch-expression ≠ switch-statement; patterns/guards uncounted (M6) |
 | CMA0007 | Class coupling | Adaptation of "distinct coupled types" (CBO-like) | Partial types: wrong/skipped (M3); counts all BCL types (M4) |
@@ -112,3 +112,18 @@ Changed since the paper: Bumpy Road definition; CC/MI/Coupling provenance; LCOM4
 
 ## 6. Open decisions for the author (none applied)
 1. Bumpy Road: keep as documented custom heuristic, or re-specify (e.g. CodeScene-like bump count/size)? 2. MI threshold: keep 65 on the normalised scale (as in the paper) or re-derive/re-justify? 3. Coupling: add a project-internal variant? 4. LCOM5 small-class minimum. 5. Count primary-constructor parameters in FPC? 6. Fix M1/M2/M3 now (P0, behaviour-changing ⇒ new analyzer version/commit before any data collection)?
+
+## 7. Phase 2b — verification of literature-dependent claims
+Method: web search (standard mode) of **secondary** sources only; the original publications (Hitz & Montazeri 1995 tech report, Henderson-Sellers 1996, Oman & Hagemeister 1992/94, McCabe 1976, NIST SP 500-235) were **not** accessed. URLs/DOIs are deliberately not listed because none were re-opened for citation; they must be collected from the originals before submission (D-7 stands).
+
+| Claim in this report | Status | Evidence / remark |
+|---|---|---|
+| MI formula `max(0,(171 − 5.2 ln HV − 0.23 CC − 16.2 ln LOC)·100/171)` is the Microsoft normalisation of Oman & Hagemeister (no comment term) | **Verified** | Microsoft Learn "Code metrics values" documents exactly this formula. |
+| Visual Studio MI bands 0–9 red / 10–19 yellow / 20–100 green | **Verified** | Same Microsoft Learn page. |
+| Oman & Hagemeister raw-scale bands 65 / 85 | **Verified (secondary)** | Several secondary sources; also described there as a *rule of thumb* with published criticism. Conclusion of M7 stands: 65 applied to the normalised 0–100 value is not the literature's 65 (raw 65 ≙ normalised 38.0 by 65/171·100). |
+| Bumpy Road = a function with several separate chunks of deeply nested conditional logic | **Verified at definition level** | CodeScene's own description. No public source gives a numeric score, so the area/ln-penalty/189 construction cannot be compared with any authoritative formula — it is a custom adaptation (M5). |
+| LCOM4 = connected components of an **undirected** graph of methods linked by shared attributes or direct calls | **Verified (secondary)** | Consistent across sources; naming varies (LCOM3 vs LCOM4). This confirms that one-way call edges (M1) were an implementation defect, not a variant. |
+| LCOM5 (Henderson-Sellers) `(m − Σμ/a)/(m − 1)`; the implemented `(a − kl)/(l − kl)` is algebraically identical | **Verified (algebra) / ranges differ in sources** | Some sources state [0,1], NDepend states [0,2]. The mechanism for values > 1 (attributes touched by no method) is my own derivation, reproduced by EXP-3a (2.00). Corrected statement: range [0, k/(k−1)] ⊆ [0,2]. |
+| Class Coupling = number of distinct types a class references (CBO-like) | **Partly verified** | Microsoft Learn describes it that way. The exact list of types Microsoft *excludes* (primitives etc.) is not published in the pages found → the analyzer's `SpecialType` exclusion list is a project choice, not a verified equivalent of `Metrics.exe`. |
+| A `default` (catch-all) branch is not a decision point in cyclomatic complexity | **Convention supported, source text unverified** | Tool documentation (e.g. MATLAB) and common practice support it; I could **not** confirm wording in NIST SP 500-235 and therefore make no claim about it. The convention is the analyzer's own (commit `f31c4a2`), now applied consistently (C5). |
+

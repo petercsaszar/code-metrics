@@ -1,0 +1,23 @@
+entities with a value: baseline 834, corrected 834
+
+| Diagnostic | entities in both | value changed | only baseline | only corrected |
+|---|---:|---:|---:|---:|
+| CMA0001 | 37 | 3 | 0 | 0 |
+| CMA0002 | 244 | 0 | 0 | 0 |
+| CMA0003 | 4 | 0 | 0 | 0 |
+| CMA0004 | 4 | 0 | 0 | 0 |
+| CMA0005 | 245 | 2 | 0 | 0 |
+| CMA0006 | 245 | 2 | 0 | 0 |
+| CMA0007 | 55 | 0 | 0 | 0 |
+
+Largest changes per diagnostic:
+- CMA0001: 3 changed, median new/old = 2.20
+    Method 'BuildSunburstData' (HtmlReportGenerator.cs): 2.33 -> 2.87
+    Method 'LoadFromXml' (HistoricalMetricsDto.cs): 0.05 -> 0.11
+    Method 'BuildMetricsDataJson' (MetricChartHelper.cs): 0.05 -> 0.11
+- CMA0005: 2 changed, median new/old = 1.00
+    Method 'GetMetricSortDirection' (HtmlReportGenerator.cs): 93.27 -> 93.41
+    Method 'GetSeverityOrder' (HtmlReportGenerator.cs): 89.14 -> 89.27
+- CMA0006: 2 changed, median new/old = 0.73
+    Method 'GetSeverityOrder' (HtmlReportGenerator.cs): 5.0 -> 4.0
+    Method 'GetMetricSortDirection' (HtmlReportGenerator.cs): 3.0 -> 2.0

@@ -1,6 +1,6 @@
 # CHECKPOINT — resume here
 
-Last updated: 2026-12-15 (end of Phase 2) · Branch `claude/peaceful-allen-9ozqix` (Phase 1 docs pushed; Phase 2 docs/experiments uncommitted until you say so).
+Last updated: 2026-12-18 (end of **Phase 2b — implementation correction & regression validation**) · Branch `claude/peaceful-allen-9ozqix` (Phase 1 + 2 pushed; Phase 2b committed locally, push needs your approval). **Stopped here as instructed — no calibration, pilot or data collection started.**
 
 ## Done
 - [x] Phase 1 — repo/environment audit (read-only). Details: `RESEARCH_AUDIT.md` (§1 architecture & data flow, §3 environment, §4 config/effective thresholds, §5 failure recording, §6 paper-vs-HEAD, §7 findings F1–F13, §8 carried hypotheses).
@@ -8,6 +8,21 @@ Last updated: 2026-12-15 (end of Phase 2) · Branch `claude/peaceful-allen-9ozqi
 - [x] Phase 2 — metric correctness audit. Results: `METRIC_VALIDATION.md` (findings M1–M12, verdict per metric, hand-derived regression-test spec, open decisions). Evidence: runnable experiments in `phase2_experiments/` + `expected_output_f1de9ce.txt` (49 experiments, real analyzers, synthetic code).
 - Baseline run (early Phase 7 item): `dotnet test` = 80 passed / 0 failed / 0 skipped; warnings RS1030 x2, RS2000 x7. .NET SDK 8.0.134 was installed in the *sandbox* via apt (not part of the repo).
 - Still not done on purpose: any analyzer/threshold/pipeline code change, Python pipeline execution, pilot (Phase 8).
+
+## Phase 2b result (read `IMPLEMENTATION_CHANGES.md` first)
+- [x] Baseline preserved (local tag `analyzer-baseline-v1.0.0-f1de9ce`); corrected tool = **v1.1.0**.
+- [x] Tests written first and committed red (C# 69 of 97 new failing; Python 8 of 9 failing), then fixed → **C# 178/178, Python 9/9 pass** (SDK 8.0.134, Python 3.13.18).
+- [x] Fixed (objective): LCOM4 order dependence · synthesised record members in LCOM4/LCOM5 · partial/generated type selection · coupling over all hand-written partial parts · CC catch-all switch-expression arm · Bumpy nesting hidden by using/lock/checked/unsafe/fixed/labeled · Python LCOM4 parsing · single threshold source (XML `<Configuration>`) · Python Bumpy `>` · coupling counted as class.
+- [x] 49 synthetic experiments re-run: 18 changed / 31 unchanged / **0 mismatches** with the pre-registered predictions. Real-code diff (repo's own solution, 834 entities): 7 values changed.
+- [x] [L] claims checked against secondary sources (`METRIC_VALIDATION.md` §7).
+- **Provisional, needs your decision:** Bumpy Road per-statement unit (`99755f9`; up to ~3x higher scores for compact layouts, identical otherwise).
+- **Not changed, needs your decision:** `IMPLEMENTATION_CHANGES.md` §6 (11 items: Bumpy status/constants, CC conventions, MI scale, LCOM5 guard, coupling variants/generated parts, FPC scope, event-handler edges, threshold values, ...).
+
+## Revised plan (D-9)
+1. **You:** approve/revert the provisional Bumpy change; answer §6 items that block calibration (MI scale, coupling variant, CC conventions); approve pushing the branch and the baseline tag; answer OPEN-1..3.
+2. Phase 3 — threshold calibration & configuration audit (`threshold_analyzer.py` `10 + threshold`, Kneedle direction for MI, strict/non-strict operators, permissive-threshold completeness) on synthetic XML fixtures; recommend a procedure, do not set values.
+3. Phase 4/7 — structured all-values export with stable entity ids, denominators, milestone selection tests (Python fixtures).
+4. Phase 8 pilot (runs on your side: .NET + GitLab access) → Phase 9 full experiment after approval.
 
 ## Phase 2 headline results (see METRIC_VALIDATION.md)
 1. LCOM4 depends on method declaration order (call edges one-way): same code gives 1, 2 or 3 components (EXP-1) — P0.
