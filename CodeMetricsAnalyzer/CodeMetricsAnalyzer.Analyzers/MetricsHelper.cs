@@ -240,6 +240,7 @@ namespace CodeMetricsAnalyzer.Analyzers
                 {
                     if (!propRef.Property.IsStatic &&
                         !propRef.Property.IsIndexer &&
+                        !propRef.Property.IsImplicitlyDeclared &&
                         SymbolEqualityComparer.Default.Equals(
                             propRef.Property.ContainingType.OriginalDefinition,
                             containingType.OriginalDefinition))
@@ -263,7 +264,10 @@ namespace CodeMetricsAnalyzer.Analyzers
             {
                 if (member is IFieldSymbol field && !field.IsStatic && !field.IsImplicitlyDeclared)
                     count++;
-                else if (member is IPropertySymbol property && !property.IsStatic && !property.IsIndexer)
+                else if (member is IPropertySymbol property && !property.IsStatic && !property.IsIndexer
+                         && !property.IsImplicitlyDeclared)
+                    // IsImplicitlyDeclared excludes the synthesised record EqualityContract property;
+                    // positional-record properties (X in `record P(int X)`) are real data members and stay.
                     count++;
             }
             return count;

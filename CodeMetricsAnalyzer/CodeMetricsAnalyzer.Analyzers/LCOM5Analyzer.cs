@@ -20,18 +20,15 @@ namespace CodeMetricsAnalyzer.Analyzers
         public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics
             => ImmutableArray.Create(DiagnosticDescriptors.LCOM5Rule);
 
-        protected override void AnalyzeClass(SyntaxNodeAnalysisContext context)
+        protected override void AnalyzeClass(ClassAnalysisContext context)
         {
-            var typeDeclaration = (TypeDeclarationSyntax)context.Node;
-            var semanticModel = context.SemanticModel;
-            var typeSymbol = semanticModel.GetDeclaredSymbol(typeDeclaration) as INamedTypeSymbol;
+            var typeDeclaration = context.Declaration;
+            var typeSymbol = context.TypeSymbol;
 
-            if (typeSymbol == null)
-                return;
-
-            // Only non-static ordinary methods are meaningful for LCOM.
+            // Only non-static ordinary methods written by the author are meaningful for LCOM
+            // (compiler-synthesised record members are excluded).
             var methods = typeSymbol.GetMembers().OfType<IMethodSymbol>()
-                .Where(m => m.MethodKind == MethodKind.Ordinary && !m.IsStatic)
+                .Where(m => m.MethodKind == MethodKind.Ordinary && !m.IsStatic && !m.IsImplicitlyDeclared)
                 .ToList();
 
             // l = number of tracked instance attributes (non-static explicit fields + properties).
@@ -57,7 +54,7 @@ namespace CodeMetricsAnalyzer.Analyzers
                     if (!(syntaxRef.GetSyntax() is MethodDeclarationSyntax syntax))
                         continue;
 
-                    var methodSemanticModel = semanticModel.Compilation.GetSemanticModel(syntax.SyntaxTree);
+                    var methodSemanticModel = context.GetSemanticModel(syntax.SyntaxTree);
 
                     // Use operation-based analysis so that auto-property accesses are counted.
                     Microsoft.CodeAnalysis.IOperation rootOp = null;

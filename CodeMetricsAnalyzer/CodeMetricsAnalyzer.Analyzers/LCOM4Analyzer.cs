@@ -20,18 +20,17 @@ namespace CodeMetricsAnalyzer.Analyzers
         {
         }
 
-        protected override void AnalyzeClass(SyntaxNodeAnalysisContext context)
+        protected override void AnalyzeClass(ClassAnalysisContext context)
         {
-            var typeDecl = (TypeDeclarationSyntax)context.Node;
-            var semanticModel = context.SemanticModel;
+            var typeDecl = context.Declaration;
+            var typeSymbol = context.TypeSymbol;
 
-            var typeSymbol = semanticModel.GetDeclaredSymbol(typeDecl) as INamedTypeSymbol;
-            if (typeSymbol == null)
-                return;
-
-            // Only non-static ordinary methods are meaningful for LCOM.
+            // Only non-static ordinary methods written by the author are meaningful for LCOM.
+            // Compiler-synthesised methods (record ToString/Equals/GetHashCode/PrintMembers/Clone/
+            // Deconstruct, ...) are not part of the class design and would otherwise appear as
+            // isolated graph nodes.
             var methods = typeSymbol.GetMembers().OfType<IMethodSymbol>()
-                .Where(m => m.MethodKind == MethodKind.Ordinary && !m.IsStatic)
+                .Where(m => m.MethodKind == MethodKind.Ordinary && !m.IsStatic && !m.IsImplicitlyDeclared)
                 .ToList();
 
             int memberCount = MetricsHelper.GetTrackedMemberCount(typeSymbol);
@@ -44,11 +43,12 @@ namespace CodeMetricsAnalyzer.Analyzers
             var methodSet = new HashSet<IMethodSymbol>(methods, SymbolEqualityComparer.Default);
 
             var methodGraph = new Dictionary<IMethodSymbol, HashSet<IMethodSymbol>>(SymbolEqualityComparer.Default);
+            foreach (var method in methods)
+                methodGraph[method] = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
             var memberAccessMap = new Dictionary<IMethodSymbol, HashSet<ISymbol>>(SymbolEqualityComparer.Default);
 
             foreach (var method in methods)
             {
-                var connectedByCall = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
                 var accessedMembers = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
 
                 foreach (var syntaxRef in method.DeclaringSyntaxReferences)
@@ -57,7 +57,7 @@ namespace CodeMetricsAnalyzer.Analyzers
                         continue;
 
                     // Use the tree-specific semantic model so cross-file partial classes work.
-                    var methodSemanticModel = semanticModel.Compilation.GetSemanticModel(methodNode.SyntaxTree);
+                    var methodSemanticModel = context.GetSemanticModel(methodNode.SyntaxTree);
 
                     // Collect field + property accesses via operation analysis so that
                     // auto-property access (this.Prop = x) is counted, not just raw field writes.
@@ -70,7 +70,9 @@ namespace CodeMetricsAnalyzer.Analyzers
                     if (rootOp != null)
                         MetricsHelper.CollectMemberAccesses(rootOp, accessedMembers, typeSymbol);
 
-                    // Connect methods that call each other directly.
+                    // Connect methods that call each other directly. LCOM4 is defined on the UNDIRECTED
+                    // method graph, so the edge is added in both directions; a one-way edge would make
+                    // the component count depend on the order in which methods are declared.
                     foreach (var invocation in methodNode.DescendantNodes().OfType<InvocationExpressionSyntax>())
                     {
                         var called = methodSemanticModel.GetSymbolInfo(invocation).Symbol as IMethodSymbol;
@@ -78,13 +80,13 @@ namespace CodeMetricsAnalyzer.Analyzers
                             methodSet.Contains(called) &&
                             !SymbolEqualityComparer.Default.Equals(called, method))
                         {
-                            connectedByCall.Add(called);
+                            methodGraph[method].Add(called);
+                            methodGraph[called].Add(method);
                         }
                     }
                 }
 
                 memberAccessMap[method] = accessedMembers;
-                methodGraph[method] = connectedByCall;
             }
 
             // Connect methods that share at least one accessed member.

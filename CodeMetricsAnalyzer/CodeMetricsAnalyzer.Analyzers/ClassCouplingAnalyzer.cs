@@ -20,14 +20,10 @@ namespace CodeMetricsAnalyzer.Analyzers
         public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics
             => ImmutableArray.Create(DiagnosticDescriptors.ClassCouplingRule);
 
-        protected override void AnalyzeClass(SyntaxNodeAnalysisContext context)
+        protected override void AnalyzeClass(ClassAnalysisContext context)
         {
-            var classDeclaration = (TypeDeclarationSyntax)context.Node;
-            var semanticModel = context.SemanticModel;
-
-            var classSymbol = semanticModel.GetDeclaredSymbol(classDeclaration, context.CancellationToken) as INamedTypeSymbol;
-            if (classSymbol == null)
-                return;
+            var classDeclaration = context.Declaration;
+            var classSymbol = context.TypeSymbol;
 
             var coupledTypes = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
 
@@ -92,139 +88,15 @@ namespace CodeMetricsAnalyzer.Analyzers
                 }
             }
 
-            foreach (var memberSyntax in classDeclaration.Members)
+            // Executable code (method bodies, initialisers, accessors, constructors) of EVERY hand-written
+            // declaration of the type contributes to its coupling, not only the canonical one.
+            foreach (var declaration in context.Declarations)
             {
-                var fieldDeclaration = memberSyntax as FieldDeclarationSyntax;
-                if (fieldDeclaration != null)
-                {
-                    foreach (var variable in fieldDeclaration.Declaration.Variables)
-                    {
-                        if (variable.Initializer != null)
-                        {
-                            var initOp = semanticModel.GetOperation(
-                                variable.Initializer.Value, context.CancellationToken);
-                            if (initOp != null)
-                                CollectCoupledTypesFromOperation(initOp, coupledTypes);
-                        }
-                    }
-                    continue;
-                }
-
-                var methodDeclaration = memberSyntax as MethodDeclarationSyntax;
-                if (methodDeclaration != null)
-                {
-                    if (methodDeclaration.Body != null)
-                    {
-                        var bodyOperation = semanticModel.GetOperation(methodDeclaration.Body, context.CancellationToken);
-                        if (bodyOperation != null)
-                            CollectCoupledTypesFromOperation(bodyOperation, coupledTypes);
-                    }
-
-                    if (methodDeclaration.ExpressionBody != null)
-                    {
-                        var expressionOperation = semanticModel.GetOperation(methodDeclaration.ExpressionBody.Expression, context.CancellationToken);
-                        if (expressionOperation != null)
-                            CollectCoupledTypesFromOperation(expressionOperation, coupledTypes);
-                    }
-
-                    continue;
-                }
-
-                var propertyDeclaration = memberSyntax as PropertyDeclarationSyntax;
-                if (propertyDeclaration != null)
-                {
-                    if (propertyDeclaration.ExpressionBody != null)
-                    {
-                        var expressionOperation = semanticModel.GetOperation(propertyDeclaration.ExpressionBody.Expression, context.CancellationToken);
-                        if (expressionOperation != null)
-                            CollectCoupledTypesFromOperation(expressionOperation, coupledTypes);
-                    }
-
-                    if (propertyDeclaration.AccessorList != null)
-                    {
-                        foreach (var accessor in propertyDeclaration.AccessorList.Accessors)
-                        {
-                            var accessorOperation = semanticModel.GetOperation(accessor, context.CancellationToken);
-                            if (accessorOperation != null)
-                                CollectCoupledTypesFromOperation(accessorOperation, coupledTypes);
-                        }
-                    }
-
-                    if (propertyDeclaration.Initializer != null)
-                    {
-                        var initOp = semanticModel.GetOperation(
-                            propertyDeclaration.Initializer.Value, context.CancellationToken);
-                        if (initOp != null)
-                            CollectCoupledTypesFromOperation(initOp, coupledTypes);
-                    }
-
-                    continue;
-                }
-
-                var indexerDeclaration = memberSyntax as IndexerDeclarationSyntax;
-                if (indexerDeclaration != null)
-                {
-                    if (indexerDeclaration.ExpressionBody != null)
-                    {
-                        var expressionOperation = semanticModel.GetOperation(indexerDeclaration.ExpressionBody.Expression, context.CancellationToken);
-                        if (expressionOperation != null)
-                            CollectCoupledTypesFromOperation(expressionOperation, coupledTypes);
-                    }
-
-                    if (indexerDeclaration.AccessorList != null)
-                    {
-                        foreach (var accessor in indexerDeclaration.AccessorList.Accessors)
-                        {
-                            var accessorOperation = semanticModel.GetOperation(accessor, context.CancellationToken);
-                            if (accessorOperation != null)
-                                CollectCoupledTypesFromOperation(accessorOperation, coupledTypes);
-                        }
-                    }
-
-                    continue;
-                }
-
-                var eventDeclaration = memberSyntax as EventDeclarationSyntax;
-                if (eventDeclaration != null)
-                {
-                    if (eventDeclaration.AccessorList != null)
-                    {
-                        foreach (var accessor in eventDeclaration.AccessorList.Accessors)
-                        {
-                            var accessorOperation = semanticModel.GetOperation(accessor, context.CancellationToken);
-                            if (accessorOperation != null)
-                                CollectCoupledTypesFromOperation(accessorOperation, coupledTypes);
-                        }
-                    }
-
-                    continue;
-                }
-
-                var constructorDeclaration = memberSyntax as ConstructorDeclarationSyntax;
-                if (constructorDeclaration != null)
-                {
-                    // `: base(...)` or `: this(...)` initializer — types used there count as coupling.
-                    if (constructorDeclaration.Initializer != null)
-                    {
-                        var initOperation = semanticModel.GetOperation(constructorDeclaration.Initializer, context.CancellationToken);
-                        if (initOperation != null)
-                            CollectCoupledTypesFromOperation(initOperation, coupledTypes);
-                    }
-
-                    if (constructorDeclaration.Body != null)
-                    {
-                        var bodyOperation = semanticModel.GetOperation(constructorDeclaration.Body, context.CancellationToken);
-                        if (bodyOperation != null)
-                            CollectCoupledTypesFromOperation(bodyOperation, coupledTypes);
-                    }
-
-                    if (constructorDeclaration.ExpressionBody != null)
-                    {
-                        var expressionOperation = semanticModel.GetOperation(constructorDeclaration.ExpressionBody.Expression, context.CancellationToken);
-                        if (expressionOperation != null)
-                            CollectCoupledTypesFromOperation(expressionOperation, coupledTypes);
-                    }
-                }
+                CollectCoupledTypesFromDeclaration(
+                    declaration,
+                    context.GetSemanticModel(declaration.SyntaxTree),
+                    context.CancellationToken,
+                    coupledTypes);
             }
 
             RemoveContainingTypes(classSymbol, coupledTypes);
@@ -240,6 +112,148 @@ namespace CodeMetricsAnalyzer.Analyzers
                     coupling);
 
                 context.ReportDiagnostic(diagnostic);
+            }
+        }
+
+        private void CollectCoupledTypesFromDeclaration(
+            TypeDeclarationSyntax declaration,
+            SemanticModel semanticModel,
+            System.Threading.CancellationToken cancellationToken,
+            HashSet<INamedTypeSymbol> coupledTypes)
+        {
+            foreach (var memberSyntax in declaration.Members)
+            {
+                var fieldDeclaration = memberSyntax as FieldDeclarationSyntax;
+                if (fieldDeclaration != null)
+                {
+                    foreach (var variable in fieldDeclaration.Declaration.Variables)
+                    {
+                        if (variable.Initializer != null)
+                        {
+                            var initOp = semanticModel.GetOperation(
+                                variable.Initializer.Value, cancellationToken);
+                            if (initOp != null)
+                                CollectCoupledTypesFromOperation(initOp, coupledTypes);
+                        }
+                    }
+                    continue;
+                }
+
+                var methodDeclaration = memberSyntax as MethodDeclarationSyntax;
+                if (methodDeclaration != null)
+                {
+                    if (methodDeclaration.Body != null)
+                    {
+                        var bodyOperation = semanticModel.GetOperation(methodDeclaration.Body, cancellationToken);
+                        if (bodyOperation != null)
+                            CollectCoupledTypesFromOperation(bodyOperation, coupledTypes);
+                    }
+
+                    if (methodDeclaration.ExpressionBody != null)
+                    {
+                        var expressionOperation = semanticModel.GetOperation(methodDeclaration.ExpressionBody.Expression, cancellationToken);
+                        if (expressionOperation != null)
+                            CollectCoupledTypesFromOperation(expressionOperation, coupledTypes);
+                    }
+
+                    continue;
+                }
+
+                var propertyDeclaration = memberSyntax as PropertyDeclarationSyntax;
+                if (propertyDeclaration != null)
+                {
+                    if (propertyDeclaration.ExpressionBody != null)
+                    {
+                        var expressionOperation = semanticModel.GetOperation(propertyDeclaration.ExpressionBody.Expression, cancellationToken);
+                        if (expressionOperation != null)
+                            CollectCoupledTypesFromOperation(expressionOperation, coupledTypes);
+                    }
+
+                    if (propertyDeclaration.AccessorList != null)
+                    {
+                        foreach (var accessor in propertyDeclaration.AccessorList.Accessors)
+                        {
+                            var accessorOperation = semanticModel.GetOperation(accessor, cancellationToken);
+                            if (accessorOperation != null)
+                                CollectCoupledTypesFromOperation(accessorOperation, coupledTypes);
+                        }
+                    }
+
+                    if (propertyDeclaration.Initializer != null)
+                    {
+                        var initOp = semanticModel.GetOperation(
+                            propertyDeclaration.Initializer.Value, cancellationToken);
+                        if (initOp != null)
+                            CollectCoupledTypesFromOperation(initOp, coupledTypes);
+                    }
+
+                    continue;
+                }
+
+                var indexerDeclaration = memberSyntax as IndexerDeclarationSyntax;
+                if (indexerDeclaration != null)
+                {
+                    if (indexerDeclaration.ExpressionBody != null)
+                    {
+                        var expressionOperation = semanticModel.GetOperation(indexerDeclaration.ExpressionBody.Expression, cancellationToken);
+                        if (expressionOperation != null)
+                            CollectCoupledTypesFromOperation(expressionOperation, coupledTypes);
+                    }
+
+                    if (indexerDeclaration.AccessorList != null)
+                    {
+                        foreach (var accessor in indexerDeclaration.AccessorList.Accessors)
+                        {
+                            var accessorOperation = semanticModel.GetOperation(accessor, cancellationToken);
+                            if (accessorOperation != null)
+                                CollectCoupledTypesFromOperation(accessorOperation, coupledTypes);
+                        }
+                    }
+
+                    continue;
+                }
+
+                var eventDeclaration = memberSyntax as EventDeclarationSyntax;
+                if (eventDeclaration != null)
+                {
+                    if (eventDeclaration.AccessorList != null)
+                    {
+                        foreach (var accessor in eventDeclaration.AccessorList.Accessors)
+                        {
+                            var accessorOperation = semanticModel.GetOperation(accessor, cancellationToken);
+                            if (accessorOperation != null)
+                                CollectCoupledTypesFromOperation(accessorOperation, coupledTypes);
+                        }
+                    }
+
+                    continue;
+                }
+
+                var constructorDeclaration = memberSyntax as ConstructorDeclarationSyntax;
+                if (constructorDeclaration != null)
+                {
+                    // `: base(...)` or `: this(...)` initializer — types used there count as coupling.
+                    if (constructorDeclaration.Initializer != null)
+                    {
+                        var initOperation = semanticModel.GetOperation(constructorDeclaration.Initializer, cancellationToken);
+                        if (initOperation != null)
+                            CollectCoupledTypesFromOperation(initOperation, coupledTypes);
+                    }
+
+                    if (constructorDeclaration.Body != null)
+                    {
+                        var bodyOperation = semanticModel.GetOperation(constructorDeclaration.Body, cancellationToken);
+                        if (bodyOperation != null)
+                            CollectCoupledTypesFromOperation(bodyOperation, coupledTypes);
+                    }
+
+                    if (constructorDeclaration.ExpressionBody != null)
+                    {
+                        var expressionOperation = semanticModel.GetOperation(constructorDeclaration.ExpressionBody.Expression, cancellationToken);
+                        if (expressionOperation != null)
+                            CollectCoupledTypesFromOperation(expressionOperation, coupledTypes);
+                    }
+                }
             }
         }
 

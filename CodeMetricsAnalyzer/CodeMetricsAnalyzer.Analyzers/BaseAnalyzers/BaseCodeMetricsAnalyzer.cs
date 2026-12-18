@@ -29,5 +29,14 @@ namespace CodeMetricsAnalyzer.Analyzers.BaseAnalyzers
             var diagnostic = Diagnostic.Create(descriptor, location, messageArgs);
             context.ReportDiagnostic(diagnostic);
         }
+
+        protected static void ReportDiagnostics(
+            ClassAnalysisContext context,
+            DiagnosticDescriptor descriptor,
+            Location location,
+            params object[] messageArgs)
+        {
+            context.ReportDiagnostic(Diagnostic.Create(descriptor, location, messageArgs));
+        }
     }
 }
