@@ -13,11 +13,13 @@ Status: **pilot prepared, NOT run** (the sandbox cannot reach the course GitLab)
 ## 2. Required inputs and environment (blockers if missing)
 | Need | Detail |
 |---|---|
-| Machine | .NET SDK 8 (analyzer `net8.0`; student projects may need others — the legacy helper only installs missing SDKs if `DOTNET_INSTALL_SCRIPT` exists, otherwise it prints a warning and continues), Python ≥ 3.10 (3.11+ recommended; `pip install tzdata` on Windows), git, ~2 GB free per project clone, network to GitLab and NuGet. Unity projects use the legacy built-in solution generator (no Unity editor). Docker is **not** required for the pilot (the Docker orchestrator is not used; see `RESEARCH_AUDIT.md`). |
+| Machine | .NET SDK 8 (the pilot machine used **8.0.428**; analyzer `net8.0`, Roslyn **5.6.0**; student projects may need others — the helper installs missing SDKs only if `DOTNET_INSTALL_SCRIPT` exists, otherwise it warns and continues), Python ≥ 3.10 (3.11+ recommended; `pip install tzdata` on Windows), git, ~2 GB free per project clone, network to GitLab and NuGet. Docker is **not** required for the pilot (the Docker orchestrator is not used; see `RESEARCH_AUDIT.md`). |
+| MSBuild | `analyzer.msbuild_path` = the **.NET 8 SDK directory** (contains `MSBuild.dll`, e.g. `C:/Program Files/dotnet/sdk/8.0.428`). Select it explicitly; `preflight` warns when it is unset (instance selection is part of the Roslyn issue 82931 failure seen on Unity solutions). |
+| Unity (only for Unity projects) | **The exact Unity Editor version of every Unity snapshot** (`ProjectSettings/ProjectVersion.txt`; the validated pilot project needed 6000.1.15f1), installed via Unity Hub, licensed on the machine; set `unity.editor_path_template` (or `unity.editors`). A missing version is a recorded failure (`unity_editor_not_installed`), never a substitution by a nearby version. Run Unity snapshots with `--workers 1` (the first import of a project takes minutes and Editors compete for the licence). |
 | GitLab | API base URL (`…/api/v4`), a token with `read_api` + `read_repository` in the **environment variable `GITLAB_TOKEN`** (never in files/args), the group id. |
 | Projects | 5–10 GitLab project ids. Criteria: ≥ 1 project each of WPF, Avalonia, Unity, Godot, MonoGame (as available); all three milestones present (`candidates` shows it); include **one project with known compile problems** and **one with a missing milestone** to exercise failure accounting; mix of project sizes; different groups. **Decision for you:** the ids. |
 | Milestone titles | The shipped regexes follow the title variants in `config.example.yml` (Prototípus/Prototype I, II; Kész termék/Final product; Mérföldkő II–IV). Adjust if the real titles differ — `plan` reports every mismatch. |
-| Legacy config | `bulk_analyzer/config.yml` (gitignored) must exist because the reused build helpers import it (copy `config.example.yml`; token may stay a dummy — the batch runner uses `GITLAB_TOKEN`; set `analyzer.msbuild_dir`/`project_dir` as for the legacy pipeline). |
+| Legacy config | **No longer needed** (since 1.3.0 the batch runner does not import the legacy `analyzer.py`). Only `unity.fallback: synthetic` loads it lazily; `preflight` then requires `config.yml`. The legacy modules now find `config.yml` themselves (`ANALYZER_CONFIG` → `./config.yml` → `bulk_analyzer/config.yml` → repository root) and resolve `analyzer.{solution_dir,project_dir,msbuild_dir}` relative to the config file when they do not exist relative to the working directory. |
 
 ## 3. Commands (run from the repository root)
 ```bash
@@ -25,17 +27,21 @@ Status: **pilot prepared, NOT run** (the sandbox cannot reach the course GitLab)
 git fetch origin claude/peaceful-allen-9ozqix && git checkout claude/peaceful-allen-9ozqix && git rev-parse HEAD
 ```
 ```bash
-# 1. build + verify the instrument (expect: 203 C# tests, 45 Python tests, all passing)
+# 1. build + verify the instrument (expect: 203 C# tests, 112 Python tests, all passing; the Python integration tests need the Release build)
 dotnet build CodeMetricsAnalyzer/CodeMetricsAnalyzer.sln -c Release
 dotnet test  CodeMetricsAnalyzer/CodeMetricsAnalyzer.sln
 pip install -r bulk_analyzer/requirements.txt tzdata
 python -m unittest discover -s bulk_analyzer/tests -t .
 ```
 ```bash
-# 2. configuration (both files are gitignored; edit them)
-cp bulk_analyzer/config.example.yml bulk_analyzer/config.yml
-cp bulk_analyzer/experiment.example.yml experiment.yml     # set experiment_id, gitlab.url, projects (label + gitlab_id + framework), analyzer.dll path
-export GITLAB_TOKEN='...'                                   # PowerShell: $env:GITLAB_TOKEN = '...'
+# 2. configuration (gitignored; edit it). Use a NEW experiment_id for every rerun (the manifest refuses a changed workflow under an existing id).
+cp bulk_analyzer/experiment.example.yml experiment.yml     # set experiment_id (e.g. pilot-2026-12-r2), gitlab.url, projects, analyzer.dll,
+                                                            # analyzer.msbuild_path (.NET 8 SDK dir) and the unity: block (editor_path_template, fallback: none)
+export GITLAB_TOKEN='...'                                   # PowerShell: $env:GITLAB_TOKEN = '...'  (read once, then removed from the process environment)
+```
+```bash
+# 2b. check machine + configuration BEFORE touching GitLab (no network, no token needed). Errors stop the run; warnings are listed.
+python -m bulk_analyzer.batch_runner preflight --config experiment.yml
 ```
 ```bash
 # 3. choose projects: which projects of the group resolve all three milestones? (prints ids, C# share, milestone status — no names)
@@ -47,6 +53,7 @@ python -m bulk_analyzer.batch_runner plan --config experiment.yml
 ```
 ```bash
 # 5. the pilot (resumable: re-running the same command continues; add --retry-failed to retry failures; --only P01,P02 to restrict)
+#    `run` repeats the preflight and refuses to start on errors. Keep --workers 1 while Unity snapshots are included.
 python -m bulk_analyzer.batch_runner run --config experiment.yml --workers 1
 ```
 ```bash
@@ -58,7 +65,7 @@ python -m bulk_analyzer.offline_calibration --runs results/<experiment_id>/raw -
 ## 4. Expected outputs (`results/<experiment_id>/`, see `DATA_DICTIONARY.md`)
 `manifest.json` · `selection/<label>.json` · `raw/<label>/<M1|M2|M3>/{metrics.json,diagnostics.xml,run.json}` · `private/id_map.json` (never publish) · `derived/accounting.csv` (**one row per configured project × milestone**, 3 × #projects rows; statuses `complete|partial|failed|not_selected|not_run`; column `integrity`) · `derived/calibration/{threshold_sweep.csv,distribution_summary.json,run_accounting.csv}`.
 
-**Send back for the pilot report** (no student code is needed): `manifest.json`, `derived/accounting.csv`, `derived/calibration/*`, the `status`/`reason` of each `run.json`, the `plan` console output, and wall-clock/disk observations. Do not send `raw/` or `private/` unless you decide to; `raw/` contains student-authored identifiers and relative file paths.
+**Send back for the pilot report** (no student code is needed): `manifest.json`, `derived/accounting.csv` (now with `generation_strategy`, `degraded`, `unity_version`), `derived/calibration/*`, the `status`/`reason`/`generation` (without `tail` fields) of each `run.json`, the `plan` and `preflight` console output, and wall-clock/disk observations. Do not send `raw/` or `private/` unless you decide to; `raw/` contains student-authored identifiers and relative file paths.
 
 ## 5. Go / no-go criteria for the full experiment (proposed; yours to change)
 * every configured project × milestone has a row; no `not_run`; every `failed`/`not_selected` has a categorised reason;
@@ -76,3 +83,8 @@ Same commands with the full project list and a **new `experiment_id`** (the mani
 * `--workers > 1` parallelises across projects only; each project's milestones run sequentially in one working directory.
 * A rebuilt/updated analyzer between invocations does not invalidate finished runs; it is logged in `manifest.environment_changes_on_resume` and `analyzer_version` per run — use a new experiment id when the analyzer changes.
 * `public_project_analyzer.py`, the Docker orchestrator and the legacy `analyzer.py`/`method_analyzer.py` flows are unchanged and are not part of this protocol.
+* **Unity** (1.3.0): validated by hand on one project (P01/M3, Editor 6000.1.15f1, Windows); the automated Editor invocation is covered only by tests with a stand-in editor script (paths, exit codes, generated solution checks, credential-free environment), not by a real Editor — **the pilot rerun is its first real validation**. The command line is `-batchmode -nographics -quit -projectPath <abs> -executeMethod UnityEditor.SyncVS.SyncSolution -logFile <abs>`; if the manually validated invocation differed, add/adjust flags via `unity.extra_args` (recorded in the manifest) — flags cannot be removed that way, tell me instead.
+* Every Unity snapshot is imported from scratch (`git clean -ffdx` removes `Library/` by design: stale DLLs were a pilot failure cause). Expect minutes per snapshot; identical commits across milestones are still analysed once.
+* A Unity repository with several Unity projects: only the shallowest is analysed; the others are listed in `generation.unity.other_unity_projects_ignored`.
+* Editor-generated solutions contain Unity's own assemblies (`Assembly-CSharp`, `Assembly-CSharp-Editor`, asmdef projects, possibly package projects): which of them count as "student code" is **not** filtered here (same as the manual P01/M3 run: 5 projects); compare per-project summaries in `run.json.metrics_summary` before pooling.
+* Not covered at all: Godot/MonoGame specifics beyond the generic `.sln` path, LFS-stored assets (git-lfs would need its own credential handling — none is provided to child processes).

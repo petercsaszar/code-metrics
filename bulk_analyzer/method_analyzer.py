@@ -88,10 +88,15 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
-CONFIG_PATH = os.getenv("ANALYZER_CONFIG", os.getenv("CONFIG_PATH", "config.yml"))
+try:
+    from .config_path import resolve_config_path, resolve_config_relative_paths
+except ImportError:  # executed as a plain script
+    from config_path import resolve_config_path, resolve_config_relative_paths
+CONFIG_PATH = resolve_config_path()
 
 with open(CONFIG_PATH, "r", encoding="utf-8") as _f:
     _config = yaml.safe_load(_f)
+resolve_config_relative_paths(_config, CONFIG_PATH)
 
 MILESTONES = _config["gitlab"]["milestone_keywords"]
 ANALYZER_DIR = _config["analyzer"]["project_dir"]

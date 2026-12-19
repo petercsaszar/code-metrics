@@ -6,18 +6,16 @@ import yaml
 from fuzzywuzzy import fuzz
 
 # === Load Configuration ===
-# Prefer env vars (ANALYZER_CONFIG or CONFIG_PATH), otherwise fall back to the package's config.yml
-CONFIG_PATH = os.getenv("ANALYZER_CONFIG", os.getenv("CONFIG_PATH", "config.yml"))
-
-# If CONFIG_PATH is not absolute and doesn't exist relative to CWD, try the package directory
-if not os.path.isabs(CONFIG_PATH) and not os.path.exists(CONFIG_PATH):
-    module_dir = os.path.dirname(__file__)
-    alt = os.path.join(module_dir, CONFIG_PATH)
-    if os.path.exists(alt):
-        CONFIG_PATH = alt
+try:
+    from .config_path import resolve_config_path, resolve_config_relative_paths
+except ImportError:  # executed as a plain script
+    from config_path import resolve_config_path, resolve_config_relative_paths
+# ANALYZER_CONFIG / CONFIG_PATH, otherwise config.yml in the cwd, bulk_analyzer/ or the repository root
+CONFIG_PATH = resolve_config_path()
 
 with open(CONFIG_PATH, "r", encoding="utf-8") as file:
     config = yaml.safe_load(file)
+resolve_config_relative_paths(config, CONFIG_PATH)
 
 # === Configuration ===
 GITLAB_URL = config["gitlab"]["url"]

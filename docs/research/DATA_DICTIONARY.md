@@ -49,12 +49,38 @@ Legacy analyzer XML (diagnostics above the configured thresholds only) with `<An
 |---|---|
 | `manifest.json` | experiment id, creation time, analyzer/pipeline commit (`working_tree_dirty` flag), .NET SDK, Python, platform, Docker image digest (env `IMAGE_DIGEST`), analyzer config-file hash, experiment-config hash, dataset selection (labels, groups, frameworks), milestone rules (regex per milestone, time zone), analyzer CLI settings; `environment_changes_on_resume[]` if the code/SDK changed between invocations |
 | `selection/<project>.json` | per milestone: `status` (`selected`, `missing_milestone`, `ambiguous_milestone`, `no_due_date`, `no_commit`), `milestone_title`, `due_date`, `cutoff_utc`, `branch`, `commit_sha`, `committed_date`, `warnings[]`, `candidates[]` |
-| `raw/<project>/<milestone>/run.json` | `status` (`complete|partial|failed|not_selected`), `reason`, `attempt`, timings, `snapshot` (copy of the selection), `analyzer_version`, `configuration_sha256`, `exit_code`, `log_tail` (≤ 2 kB), `metrics_summary`, `reused_from` (identical commit analysed under another milestone). **Written last: its presence means the run finished.** |
+| `raw/<project>/<milestone>/run.json` | `status` (`complete|partial|failed|not_selected`), `reason`, `attempt`, timings, `snapshot` (copy of the selection), `analyzer_version`, `configuration_sha256`, `exit_code`, `log_tail` (≤ 2 kB), `metrics_summary`, **`generation`** (below), `reused_from` (identical commit analysed under another milestone). **Written last: its presence means the run finished.** |
 | `raw/<project>/<milestone>/metrics.json`, `diagnostics.xml` | analyzer outputs (immutable) |
+| `raw/<project>/<milestone>/logs/` | `unity_sync.log` (Unity Editor, verbatim), `build.log` (dotnet restore/build, only where a build ran), `analyzer.log` (analyzer CLI stdout/stderr). Verbatim tool output: raw/private (contains absolute paths and student identifiers). Size and SHA-256 are in `run.json`. |
 | `private/id_map.json` | project label → GitLab project id. **Never publish.** |
-| `derived/accounting.csv` | one row per configured (project, milestone): `status` (`complete|partial|failed|not_selected|not_run`), reason, attempts, commit, `reused_from`, warnings |
+| `derived/accounting.csv` | one row per configured (project, milestone): `status` (`complete|partial|failed|not_selected|not_run`), reason, attempts, commit, `reused_from`, `integrity`, **`generation_strategy`, `degraded`, `unity_version`**, warnings |
 | `derived/calibration/threshold_sweep.csv` | `metric, diagnostic_id, population, operator, threshold, violations, n, share, knee_candidate` |
 | `derived/calibration/distribution_summary.json` | per `metric/population`: `n, zeros, min, p25, median, p75, p90, p95, p99, max, mean, mad` |
 | `derived/calibration/run_accounting.csv` | runs read by the calibration (status, detail) |
 
 Pseudonymisation: project labels (`P01…`) are chosen by the researcher in `experiment.yml`; raw outputs contain student-authored *identifiers* (namespaces, class and method names) and relative file paths but no GitLab ids, author names or repository URLs. Treat `raw/` as private; publish only derived, aggregated tables.
+
+## `run.json` → `generation` (schema 1.1, analyzer 1.3.0): how the solution that was analysed was produced
+| Field | Meaning |
+|---|---|
+| `strategy` | `unity_editor_sync` (Editor-generated solution, no dotnet build) · `unity_synthetic_fallback` (legacy generator, **degraded**) · `dotnet_solution` (shallowest `.sln`, then `.slnx`; restore+build) · `single_project` (exactly one `.csproj`) · `none` |
+| `degraded` | `true` only for `unity_synthetic_fallback`. **Exclude or analyse separately; never pool silently.** |
+| `solution`, `solution_candidates[]`, `solution_candidate_count` | chosen solution (relative to the repository) and the candidates it was chosen from (`dotnet_solution`: shallowest first, `.sln` before `.slnx`, then alphabetical) |
+| `checkout` | `{head, clean}`: HEAD equals the selected commit and `git status --porcelain --ignored` was empty before anything ran (no stale `Library/`, `obj/`, `bin/`, DLLs) |
+| `unity.version`, `unity.revision` | from `ProjectSettings/ProjectVersion.txt` (the version the project *requests*; the Editor used is the exact same version, never a neighbour) |
+| `unity.project_root`, `unity.other_unity_projects_ignored[]` | the Unity project analysed (shallowest) and any further Unity projects in the repository (not analysed) |
+| `unity.editor_found`, `editor_source`, `editor_candidates_tried` | how the Editor was located (`editors` / `editor_path_template` / `default_template` / `unresolved`) |
+| `unity.removed_generated_files[]` | solution/project files that were committed directly in the Unity project root and removed from the *working copy* before the sync, so that a solution existing afterwards proves the Editor generated it |
+| `unity.sync` | `command` (paths shown as `<repo>/…`, `<run>/…`; Editor as file name), `exit_code` (null on timeout/launch error), `timed_out`, `duration_s`, `log` (relative), `bytes`, `sha256`, `tail` |
+| `unity.solution_projects`, `missing_project_count`, `missing_projects[]` | project files the generated solution references, and how many do not exist on disk (≠ 0 ⇒ `unity_sync_incomplete`) |
+| `unity.failure` | the categorised reason of a failed Editor attempt (kept even when a configured fallback then succeeded) |
+| `fallback` | `{policy: none\|synthetic, used, reason}` |
+| `dotnet_build` | `{performed, exit_code, log, skipped_reason, environment_note}`. `performed: false` for Editor-generated solutions |
+| `analyzer_command_args` | the analyzer command with absolute paths reduced to file names |
+| `analyzer_log` | `{path, bytes, sha256, tail}` |
+| `environment_scrubbed[]` | **names** (never values) of environment variables withheld from every child process that executes or loads student code |
+| `failed_category` | set when no analysis was attempted: `checkout_not_clean`, `checkout_wrong_commit`, `unity_editor_not_installed`, `unity_sync_failed`, `unity_sync_timeout`, `unity_sync_no_solution`, `unity_sync_incomplete`, `unity_version_unreadable`, `unity_fallback_failed`, `unity_config_invalid`; `no_solution` and `analyzer_timeout` appear in `reason` only |
+
+`reason` of a failed run starts with the category (`unity_sync_failed: Editor exit code 1`). Compilation health of the analysed solution stays in `metrics.json` (`projects[].compilation`: errors, warnings, `error_ids`, locations) and is summarised in `run.json.metrics_summary`.
+
+Manifest: `analysis_workflow` (immutable on resume) records the checkout rule, solution selection rule, Unity policy (`fallback`, `extra_args`, `timeout_seconds`, `dotnet_build_after_editor_sync: false`), the custom build command and the credential-scrubbing rule. Editor *paths* are deliberately not part of it (machine specific).

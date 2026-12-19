@@ -41,10 +41,15 @@ except Exception as e:
     root_logger.warning("Could not create log file %s: %s", LOG_FILE, e)
 
 # === Load Configuration ===
-CONFIG_PATH = os.getenv("ANALYZER_CONFIG", os.getenv("CONFIG_PATH", "config.yml"))
+try:
+    from .config_path import resolve_config_path, resolve_config_relative_paths
+except ImportError:  # executed as a plain script
+    from config_path import resolve_config_path, resolve_config_relative_paths
+CONFIG_PATH = resolve_config_path()      # absolute; searches cwd, bulk_analyzer/, repo root (see config_path.py)
 
 with open(CONFIG_PATH, "r", encoding="utf-8") as file:
     config = yaml.safe_load(file)
+resolve_config_relative_paths(config, CONFIG_PATH)
 
 GITLAB_URL = config["gitlab"]["url"]
 TOKEN = config["gitlab"]["token"]
