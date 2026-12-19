@@ -60,5 +60,9 @@ unity:
   fallback: none
   timeout_seconds: 1800                       # first import of a project can take many minutes
   max_parallel: 1                             # Unity Editors running at the same time (also bounded by --workers)
-  # extra_args: []                            # appended to the Editor command line, recorded in the manifest
+  # extra_args: []                            # appended after the validated flags (-batchmode -nographics -projectPath .. -executeMethod .. -logFile .. -quit)
+  # false (default, = the manually validated workflow): solution/project files committed in the Unity project root are KEPT and recorded
+  # (generation.unity.committed_generated_files / rewritten_by_editor / warnings). true: they are removed from the working copy before the sync,
+  # which proves Editor generation but would also drop a student-authored root-level .csproj.
+  # remove_committed_generated_files: false
 # custom_build_command: dotnet build -p:EnableWindowsTargeting=true     # optional, same meaning as in the legacy pipeline

@@ -27,7 +27,7 @@ Status: **pilot prepared, NOT run** (the sandbox cannot reach the course GitLab)
 git fetch origin claude/peaceful-allen-9ozqix && git checkout claude/peaceful-allen-9ozqix && git rev-parse HEAD
 ```
 ```bash
-# 1. build + verify the instrument (expect: 203 C# tests, 112 Python tests, all passing; the Python integration tests need the Release build)
+# 1. build + verify the instrument (expect: 203 C# tests, 119 Python tests, all passing; the Python integration tests need the Release build)
 dotnet build CodeMetricsAnalyzer/CodeMetricsAnalyzer.sln -c Release
 dotnet test  CodeMetricsAnalyzer/CodeMetricsAnalyzer.sln
 pip install -r bulk_analyzer/requirements.txt tzdata
@@ -83,8 +83,9 @@ Same commands with the full project list and a **new `experiment_id`** (the mani
 * `--workers > 1` parallelises across projects only; each project's milestones run sequentially in one working directory.
 * A rebuilt/updated analyzer between invocations does not invalidate finished runs; it is logged in `manifest.environment_changes_on_resume` and `analyzer_version` per run — use a new experiment id when the analyzer changes.
 * `public_project_analyzer.py`, the Docker orchestrator and the legacy `analyzer.py`/`method_analyzer.py` flows are unchanged and are not part of this protocol.
-* **Unity** (1.3.0): validated by hand on one project (P01/M3, Editor 6000.1.15f1, Windows); the automated Editor invocation is covered only by tests with a stand-in editor script (paths, exit codes, generated solution checks, credential-free environment), not by a real Editor — **the pilot rerun is its first real validation**. The command line is `-batchmode -nographics -quit -projectPath <abs> -executeMethod UnityEditor.SyncVS.SyncSolution -logFile <abs>`; if the manually validated invocation differed, add/adjust flags via `unity.extra_args` (recorded in the manifest) — flags cannot be removed that way, tell me instead.
+* **Unity** (1.3.0): validated by hand on one project (P01/M3, Editor 6000.1.15f1, Windows); the automated Editor invocation is covered only by tests with a stand-in editor script (paths, exit codes, generated solution checks, credential-free environment), not by a real Editor — **the pilot rerun is its first real validation**. The command line is exactly the author's manually validated sequence `-batchmode -nographics -projectPath <abs> -executeMethod UnityEditor.SyncVS.SyncSolution -logFile <abs> -quit` (no other flags; `unity.extra_args` stays empty).
 * Every Unity snapshot is imported from scratch (`git clean -ffdx` removes `Library/` by design: stale DLLs were a pilot failure cause). Expect minutes per snapshot; identical commits across milestones are still analysed once.
 * A Unity repository with several Unity projects: only the shallowest is analysed; the others are listed in `generation.unity.other_unity_projects_ignored`.
 * Editor-generated solutions contain Unity's own assemblies (`Assembly-CSharp`, `Assembly-CSharp-Editor`, asmdef projects, possibly package projects): which of them count as "student code" is **not** filtered here (same as the manual P01/M3 run: 5 projects); compare per-project summaries in `run.json.metrics_summary` before pooling.
 * Not covered at all: Godot/MonoGame specifics beyond the generic `.sln` path, LFS-stored assets (git-lfs would need its own credential handling — none is provided to child processes).
+* Version-controlled `*.sln/*.csproj` in the Unity project root are kept (as in the validated manual run). If the Editor leaves a committed solution untouched it is still analysed, with a warning in `generation.unity.warnings` / `accounting.csv`; check those rows against the editor-generated expectation before pooling.

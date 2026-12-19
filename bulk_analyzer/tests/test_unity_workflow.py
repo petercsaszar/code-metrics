@@ -191,12 +191,26 @@ class SyncCommand(TempDir):
         for flag in ("-batchmode", "-quit"):
             self.assertIn(flag, cmd)
 
-    def test_extra_args_are_appended_last(self):
-        self.assertEqual(uw.build_sync_command("/u", "/p", "/l", ["-accept-apiupdate"])[-1], "-accept-apiupdate")
+    def test_flag_sequence_is_exactly_the_manually_validated_invocation(self):
+        cmd = uw.build_sync_command("/u/Unity", "/p/Game", "/l/u.log")
+        self.assertEqual(cmd[1:], ["-batchmode", "-nographics", "-projectPath", os.path.abspath("/p/Game"),
+                                   "-executeMethod", "UnityEditor.SyncVS.SyncSolution", "-logFile", os.path.abspath("/l/u.log"), "-quit"])
+
+    def test_extra_args_are_appended_after_the_validated_flags(self):
+        cmd = uw.build_sync_command("/u", "/p", "/l", ["-accept-apiupdate"])
+        self.assertEqual(cmd[-2:], ["-quit", "-accept-apiupdate"])
 
 
 class GeneratedFiles(TempDir):
-    def test_only_root_level_solution_and_project_files_are_removed(self):
+    def test_snapshot_lists_only_root_level_solution_and_project_files_with_hashes(self):
+        write(os.path.join(self.tmp, "Game.sln"), "a")
+        write(os.path.join(self.tmp, "Assets", "Plugins", "Keep.csproj"), "b")
+        write(os.path.join(self.tmp, "readme.md"), "c")
+        snap = uw.snapshot_root_generated(self.tmp)
+        self.assertEqual(list(snap), ["Game.sln"])
+        self.assertEqual(len(snap["Game.sln"]), 64)
+
+    def test_opt_in_removal_deletes_only_root_level_solution_and_project_files(self):
         write(os.path.join(self.tmp, "Game.sln"), "")
         write(os.path.join(self.tmp, "Assembly-CSharp.csproj"), "")
         write(os.path.join(self.tmp, "Assets", "Plugins", "Keep.csproj"), "")
@@ -343,7 +357,30 @@ class PrepareUnity(TempDir):
         self.assertEqual(kw["env"], self.env)                      # exactly the (already scrubbed) environment, not os.environ
         self.assertEqual(kw["cwd"], os.path.abspath(self.root))
 
-    def test_a_committed_stale_solution_cannot_pass_for_the_editors_output(self):
+    SLN_REFS = ('Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Assembly-CSharp", "Assembly-CSharp.csproj", "{1}"\n'
+                'Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Other", "Other.csproj", "{2}"')
+
+    def test_default_keeps_committed_solution_and_project_files_and_records_them(self):
+        # the manually validated workflow did not remove version-controlled files; a root-level csproj must not be silently dropped
+        write(os.path.join(self.root, "Game.sln"), 'Project("{X}") = "Old", "Old.csproj", "{1}"')
+        write(os.path.join(self.root, "Old.csproj"), "<Project/>")
+        write(os.path.join(self.root, "Student.Tools.csproj"), "<Project/>")
+        seen = {}
+
+        def runner(command, **kw):
+            seen["present_when_editor_ran"] = sorted(f for f in os.listdir(self.root) if f.endswith((".sln", ".csproj")))
+            return FakeEditor()(command, **kw)
+        out = self.prepare(runner)
+        u = out.generation["unity"]
+        self.assertEqual(seen["present_when_editor_ran"], ["Game.sln", "Old.csproj", "Student.Tools.csproj"])
+        self.assertEqual(u["removed_generated_files"], [])
+        self.assertEqual(u["committed_generated_files"], ["Game.sln", "Old.csproj", "Student.Tools.csproj"])
+        self.assertEqual(u["rewritten_by_editor"], ["Game.sln"])
+        self.assertEqual(u["created_by_editor"], ["Assembly-CSharp.csproj", "Other.csproj"])
+        self.assertTrue(os.path.exists(os.path.join(self.root, "Student.Tools.csproj")))
+        self.assertEqual(u["warnings"], [])
+
+    def test_opt_in_removal_makes_the_solution_provably_editor_generated(self):
         write(os.path.join(self.root, "Game.sln"), 'Project("{X}") = "Old", "Old.csproj", "{1}"')
         write(os.path.join(self.root, "Old.csproj"), "<Project/>")
         seen = {}
@@ -351,9 +388,33 @@ class PrepareUnity(TempDir):
         def runner(command, **kw):
             seen["present_when_editor_ran"] = [f for f in os.listdir(self.root) if f.endswith((".sln", ".csproj"))]
             return FakeEditor()(command, **kw)
-        out = self.prepare(runner)
+        out = self.prepare(runner, cfg={**self.cfg, "remove_committed_generated_files": True})
         self.assertEqual(seen["present_when_editor_ran"], [])
         self.assertEqual(sorted(out.generation["unity"]["removed_generated_files"]), ["Game.sln", "Old.csproj"])
+        self.assertEqual(out.generation["unity"]["committed_generated_files"], ["Game.sln", "Old.csproj"])
+
+    def test_a_committed_solution_the_editor_did_not_touch_is_accepted_but_flagged(self):
+        write(os.path.join(self.root, "Game.sln"), self.SLN_REFS)
+        write(os.path.join(self.root, "Assembly-CSharp.csproj"), "<Project/>")
+        write(os.path.join(self.root, "Other.csproj"), "<Project/>")
+        out = self.prepare(FakeEditor(generate=False))
+        u = out.generation["unity"]
+        self.assertEqual(u["rewritten_by_editor"], [])
+        self.assertEqual(len(u["warnings"]), 1)
+        self.assertIn("cannot distinguish regeneration", u["warnings"][0])
+
+    def test_a_committed_solution_that_references_missing_projects_still_fails(self):
+        write(os.path.join(self.root, "Game.sln"), self.SLN_REFS)           # its projects are not committed and the Editor did nothing
+        with self.assertRaises(uw.UnityFailure) as ctx:
+            self.prepare(FakeEditor(generate=False))
+        self.assertEqual(ctx.exception.category, "unity_sync_incomplete")
+
+    def test_the_solution_named_like_the_project_folder_wins_over_other_committed_solutions(self):
+        write(os.path.join(self.root, "Aaa.sln"), 'Project("{X}") = "Old", "Old.csproj", "{1}"')   # first by name, stale, incomplete
+        out = self.prepare(FakeEditor())
+        self.assertEqual(os.path.basename(out.solution), "Game.sln")
+        self.assertIn("2 solutions", out.generation["unity"]["warnings"][0])
+        self.assertIn("named like the project folder", out.generation["unity"]["warnings"][0])
 
     def test_unity_project_at_the_repository_root_is_recorded_portably(self):
         repo = os.path.join(self.tmp, "rootrepo")

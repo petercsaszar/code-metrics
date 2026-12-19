@@ -133,18 +133,31 @@ def verify_clean_checkout(repo_path: str, expected_sha: str, git: Callable[[list
     return {"head": head, "clean": True}
 
 
-def remove_tracked_generated_files(unity_root: str) -> list[str]:
-    """Delete solution/project files that sit DIRECTLY in the Unity project root (where the Editor writes them).
+def _sha256_file(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        while chunk := fh.read(1 << 20):
+            digest.update(chunk)
+    return digest.hexdigest()
 
-    Rationale: Unity's sync rewrites a file only when its content differs, so a committed (possibly stale or hand-edited)
-    ``*.sln``/``*.csproj`` could be mistaken for the Editor's output. Removing them in the working copy (never in the repository)
-    makes 'the solution exists after the sync' proof that the Editor generated it. Returns the names removed (recorded).
+
+def snapshot_root_generated(unity_root: str) -> dict:
+    """{file name: sha256} of the ``*.sln/*.slnx/*.csproj`` files sitting DIRECTLY in the Unity project root (where the Editor writes them)."""
+    return {name: _sha256_file(os.path.join(unity_root, name)) for name in sorted(os.listdir(unity_root))
+            if name.lower().endswith(GENERATED_AT_ROOT) and os.path.isfile(os.path.join(unity_root, name))}
+
+
+def remove_tracked_generated_files(unity_root: str) -> list[str]:
+    """OPT-IN (``unity.remove_committed_generated_files: true``; default OFF = the validated manual workflow, which kept them).
+
+    Deletes the root-level solution/project files from the working copy (never from the repository) so that a solution existing after the
+    sync is proof of Editor generation. Off by default because a root-level ``*.csproj`` could in principle be student-authored; instead the
+    default records which committed files existed and whether the Editor rewrote them (``committed_generated_files``).
     """
     removed = []
-    for name in sorted(os.listdir(unity_root)):
-        if name.lower().endswith(GENERATED_AT_ROOT) and os.path.isfile(os.path.join(unity_root, name)):
-            os.remove(os.path.join(unity_root, name))
-            removed.append(name)
+    for name in sorted(snapshot_root_generated(unity_root)):
+        os.remove(os.path.join(unity_root, name))
+        removed.append(name)
     return removed
 
 
@@ -188,10 +201,11 @@ def find_solutions(directory: str, recursive: bool = True) -> list[str]:
 
 def build_sync_command(editor: str, unity_root: str, log_file: str, extra_args: list[str] = ()) -> list[str]:
     # every path is absolute: Unity resolves a relative -projectPath/-logFile against ITS OWN working directory, which broke the pilot
-    return [os.path.abspath(editor), "-batchmode", "-nographics", "-quit",
+    # exactly the manually validated invocation (author, 2026-12): -batchmode -nographics -projectPath <abs> -executeMethod <m> -logFile <abs> -quit
+    return [os.path.abspath(editor), "-batchmode", "-nographics",
             "-projectPath", os.path.abspath(unity_root),
             "-executeMethod", SYNC_METHOD,
-            "-logFile", os.path.abspath(log_file), *extra_args]
+            "-logFile", os.path.abspath(log_file), "-quit", *extra_args]
 
 
 def file_info(path: str) -> dict:
@@ -303,7 +317,9 @@ def prepare_unity_solution(repo_path: str, unity_root: str, unity_cfg: dict, out
     if editor.path is None:
         return fall_back("unity_editor_not_installed", f"Unity {version['version']} not found (exact version required; tried {len(editor.tried)} location(s))")
 
-    gen_unity["removed_generated_files"] = remove_tracked_generated_files(unity_root)
+    before = snapshot_root_generated(unity_root)
+    gen_unity["removed_generated_files"] = remove_tracked_generated_files(unity_root) if unity_cfg.get("remove_committed_generated_files") else []
+    gen_unity["committed_generated_files"] = sorted(before)           # present in the commit (kept unless the opt-in removal is enabled)
     sync = run_editor_sync(editor.path, unity_root, os.path.join(out_dir, "logs", "unity_sync.log"), env,
                            int(unity_cfg.get("timeout_seconds", 1800)), list(unity_cfg.get("extra_args") or []), runner, lock)
     gen_unity["sync"] = portable_sync_record(sync, repo_path, out_dir)
@@ -312,11 +328,24 @@ def prepare_unity_solution(repo_path: str, unity_root: str, unity_cfg: dict, out
     if sync.get("exit_code") != 0:
         return fall_back("unity_sync_failed", f"Editor exit code {sync.get('exit_code')}" + (f" ({sync['error']})" if sync.get("error") else ""))
 
+    after = snapshot_root_generated(unity_root)
+    gen_unity["rewritten_by_editor"] = sorted(n for n in before if n in after and after[n] != before[n])
+    gen_unity["created_by_editor"] = sorted(n for n in after if n not in before)
+    gen_unity["deleted_by_editor"] = sorted(n for n in before if n not in after)
     candidates = find_solutions(unity_root, recursive=False)
     gen_unity["solution_candidates"] = [os.path.relpath(c, repo_path) for c in candidates]
     if not candidates:
         return fall_back("unity_sync_no_solution", "exit code 0 but no .sln/.slnx was generated in the project root")
-    solution = candidates[0]
+    # SyncSolution writes "<project folder name>.sln"; prefer that over any other solution committed next to it (stale or hand-made)
+    preferred = [c for c in candidates if os.path.splitext(os.path.basename(c))[0] == os.path.basename(os.path.abspath(unity_root))]
+    solution = (preferred or candidates)[0]
+    name = os.path.basename(solution)
+    warnings = []
+    if len(candidates) > 1:
+        warnings.append(f"{len(candidates)} solutions in the Unity project root; analysed {name}" + (" (named like the project folder)" if preferred else " (first by name)"))
+    if name in before and name not in gen_unity["rewritten_by_editor"]:
+        warnings.append(f"{name} was committed and not rewritten by the Editor: cannot distinguish regeneration from the committed file")
+    gen_unity["warnings"] = warnings
     projects = solution_projects(solution)
     missing = [os.path.relpath(p, repo_path) for p in projects if not os.path.isfile(p)]
     gen_unity.update(solution_projects=len(projects), missing_projects=missing[:20], missing_project_count=len(missing))

@@ -70,8 +70,10 @@ Pseudonymisation: project labels (`P01…`) are chosen by the researcher in `exp
 | `unity.version`, `unity.revision` | from `ProjectSettings/ProjectVersion.txt` (the version the project *requests*; the Editor used is the exact same version, never a neighbour) |
 | `unity.project_root`, `unity.other_unity_projects_ignored[]` | the Unity project analysed (shallowest) and any further Unity projects in the repository (not analysed) |
 | `unity.editor_found`, `editor_source`, `editor_candidates_tried` | how the Editor was located (`editors` / `editor_path_template` / `default_template` / `unresolved`) |
-| `unity.removed_generated_files[]` | solution/project files that were committed directly in the Unity project root and removed from the *working copy* before the sync, so that a solution existing afterwards proves the Editor generated it |
-| `unity.sync` | `command` (paths shown as `<repo>/…`, `<run>/…`; Editor as file name), `exit_code` (null on timeout/launch error), `timed_out`, `duration_s`, `log` (relative), `bytes`, `sha256`, `tail` |
+| `unity.committed_generated_files[]`, `rewritten_by_editor[]`, `created_by_editor[]`, `deleted_by_editor[]` | root-level `*.sln/*.slnx/*.csproj` present in the commit, and what the Editor changed (content hash before/after), created or deleted. Version-controlled files are **kept** by default |
+| `unity.removed_generated_files[]` | non-empty only with the opt-in `unity.remove_committed_generated_files: true` (files removed from the working copy before the sync) |
+| `unity.warnings[]` | e.g. several solutions in the project root (which was analysed and why); the analysed solution was committed and not rewritten by the Editor (regeneration not provable). Copied into `accounting.csv.warnings` |
+| `unity.sync` | `command` (flag sequence `-batchmode -nographics -projectPath .. -executeMethod UnityEditor.SyncVS.SyncSolution -logFile .. -quit`; paths shown as `<repo>/…`, `<run>/…`; Editor as file name), `exit_code` (null on timeout/launch error), `timed_out`, `duration_s`, `log` (relative), `bytes`, `sha256`, `tail` |
 | `unity.solution_projects`, `missing_project_count`, `missing_projects[]` | project files the generated solution references, and how many do not exist on disk (≠ 0 ⇒ `unity_sync_incomplete`) |
 | `unity.failure` | the categorised reason of a failed Editor attempt (kept even when a configured fallback then succeeded) |
 | `fallback` | `{policy: none\|synthetic, used, reason}` |
@@ -83,4 +85,4 @@ Pseudonymisation: project labels (`P01…`) are chosen by the researcher in `exp
 
 `reason` of a failed run starts with the category (`unity_sync_failed: Editor exit code 1`). Compilation health of the analysed solution stays in `metrics.json` (`projects[].compilation`: errors, warnings, `error_ids`, locations) and is summarised in `run.json.metrics_summary`.
 
-Manifest: `analysis_workflow` (immutable on resume) records the checkout rule, solution selection rule, Unity policy (`fallback`, `extra_args`, `timeout_seconds`, `dotnet_build_after_editor_sync: false`), the custom build command and the credential-scrubbing rule. Editor *paths* are deliberately not part of it (machine specific).
+Manifest: `analysis_workflow` (immutable on resume) records the checkout rule, solution selection rule, Unity policy (`fallback`, `extra_args`, `timeout_seconds`, `remove_committed_generated_files`, `dotnet_build_after_editor_sync: false`), the custom build command and the credential-scrubbing rule. Editor *paths* are deliberately not part of it (machine specific).

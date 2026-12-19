@@ -47,6 +47,11 @@ class Records(unittest.TestCase):
         row = br.accounting(self.paths, self.cfg)[0]
         self.assertEqual((row["generation_strategy"], row["unity_version"], row["degraded"]), ("unity_editor_sync", "6000.1.15f1", False))
 
+    def test_unity_warnings_reach_the_accounting(self):
+        gen = {**GENERATION, "unity": {**GENERATION["unity"], "warnings": ["Game.sln was committed and not rewritten by the Editor"]}}
+        self.run_one(br.AnalyzeResult(0, "ok", gen))
+        self.assertIn("not rewritten", br.accounting(self.paths, self.cfg)[0]["warnings"])
+
     def test_degraded_fallback_is_visible_in_the_accounting(self):
         self.run_one(br.AnalyzeResult(0, "ok", {**GENERATION, "strategy": "unity_synthetic_fallback", "degraded": True}))
         row = br.accounting(self.paths, self.cfg)[0]
@@ -75,6 +80,8 @@ class Manifest(unittest.TestCase):
         self.assertIn("analysis_workflow", br.IMMUTABLE_KEYS)
         wf = manifest["analysis_workflow"]
         self.assertEqual((wf["unity"]["fallback"], wf["unity"]["extra_args"], wf["unity"]["dotnet_build_after_editor_sync"]), ("synthetic", ["-x"], False))
+        self.assertFalse(wf["unity"]["remove_committed_generated_files"])                  # default = the validated manual workflow
+        self.assertTrue(br.build_manifest({**cfg, "unity": {"remove_committed_generated_files": True}}, {})["analysis_workflow"]["unity"]["remove_committed_generated_files"])
         self.assertEqual(br.build_manifest({**cfg, "unity": {}}, {})["analysis_workflow"]["unity"]["fallback"], "none")
 
     def test_changing_the_fallback_policy_on_resume_is_refused(self):

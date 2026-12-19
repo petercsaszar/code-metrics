@@ -154,9 +154,10 @@ def analysis_workflow(cfg: dict) -> dict:
     unity = cfg.get("unity") or {}
     return {
         "checkout": "git fetch + checkout --detach <sha> + clean -ffdx; HEAD and a fully clean tree are verified before analysis",
-        "solution_selection": "unity project (ProjectSettings/ProjectVersion.txt): Unity Editor SyncVS.SyncSolution (exact version); otherwise shallowest .sln, then .slnx; otherwise the single .csproj",
+        "solution_selection": "unity project (ProjectSettings/ProjectVersion.txt): Unity Editor SyncVS.SyncSolution (exact version), solution named like the project folder preferred; otherwise shallowest .sln, then .slnx; otherwise the single .csproj",
         "unity": {"sync_method": "UnityEditor.SyncVS.SyncSolution", "fallback": unity.get("fallback", "none"),
                   "extra_args": list(unity.get("extra_args") or []), "timeout_seconds": int(unity.get("timeout_seconds", 1800)),
+                  "remove_committed_generated_files": bool(unity.get("remove_committed_generated_files", False)),
                   "dotnet_build_after_editor_sync": False},
         "dotnet_build": {"custom_build_command": cfg.get("custom_build_command"), "restore_and_build_for_non_unity": True},
         "child_process_environment": "credential-like variables removed (subprocess_env.py)",
@@ -334,7 +335,8 @@ def accounting(paths: Paths, cfg: dict) -> list[dict]:
                              "generation_strategy": (r.get("generation") or {}).get("strategy", ""),
                              "degraded": bool((r.get("generation") or {}).get("degraded", False)),
                              "unity_version": ((r.get("generation") or {}).get("unity") or {}).get("version", ""),
-                             "warnings": "; ".join((r.get("snapshot") or {}).get("warnings", []))})
+                             "warnings": "; ".join((r.get("snapshot") or {}).get("warnings", [])
+                                                   + ((r.get("generation") or {}).get("unity") or {}).get("warnings", []))})
             else:
                 rows.append({"project": project["label"], "milestone": ms["key"], "framework": project.get("framework", ""),
                              "status": "not_run", "reason": "", "attempt": 0, "commit": "", "reused_from": "", "integrity": "n/a",
