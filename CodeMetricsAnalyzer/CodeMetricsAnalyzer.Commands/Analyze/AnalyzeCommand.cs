@@ -3,7 +3,6 @@ using CodeMetricsAnalyzer.Analyzers.Measurements;
 using CodeMetricsAnalyzer.ResultExporter;
 using CodeMetricsAnalyzer.ResultExporter.DTOs;
 using Microsoft.Build.Locator;
-using Microsoft.Build.Tasks;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.MSBuild;
