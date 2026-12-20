@@ -131,30 +131,36 @@ class GroupInheritance(unittest.TestCase):
 
 
 class ConflictingDeadlines(unittest.TestCase):
+    """No strict majority (here a 1:1 tie, the third member has no milestone) -> reported, nothing guessed."""
+
     def api(self):
         return FakeApi(group_projects={11: [101, 102, 103]},
-                       milestones={101: [ms("Prototype I", "2026-03-27")], 102: [ms("Prototype I", "2026-04-03")], 103: [ms("Prototype I", "2026-04-03")]},
+                       milestones={101: [ms("Prototype I", "2026-03-27")], 102: [ms("Prototype I", "2026-04-03")], 103: []},
                        commits={(101, CUT_0327): "x", (101, CUT_0403): "y", (102, CUT_0403): "z"})
 
-    def test_conflicting_dates_are_reported_with_their_supporters_and_nothing_is_guessed(self):
+    def test_a_tie_is_reported_with_its_supporters_and_nothing_is_guessed(self):
         api = self.api()
         m1 = resolve(api, pilot={101: "P01", 102: "P02", 103: "P03"}).milestones["M1"]
         self.assertEqual(m1["status"], "conflicting_deadlines")
         self.assertIsNone(m1["due_date"])
-        self.assertEqual(m1["observed_dates"], {"2026-03-27": ["P01"], "2026-04-03": ["P02", "P03"]})
+        self.assertEqual(m1["observed_dates"], {"2026-03-27": ["P01"], "2026-04-03": ["P02"]})
+        self.assertEqual((m1["vote_counts"], m1["valid_votes"]), ({"2026-03-27": 1, "2026-04-03": 1}, 2))
 
     def test_no_commit_is_selected_for_a_conflicting_group(self):
         api = self.api()
         res = resolve(api, pilot={101: "P01", 102: "P02", 103: "P03"})
         snaps = [select(api, pid, ref, res, MS[:1])[0] for pid, ref in ((101, "P01"), (102, "P02"))]
         self.assertEqual([(s.status, s.commit_sha, s.due_date) for s in snaps], [("conflicting_deadlines", None, None)] * 2)
+        self.assertTrue(all("no strict majority" in s.warnings[0] for s in snaps))
         self.assertEqual(snaps[0].group_dates, ["2026-03-27", "2026-04-03"])
         self.assertEqual(api.commit_requests(), [])
 
-    def test_one_project_with_two_matching_milestones_of_different_dates_is_a_conflict(self):
+    def test_a_project_with_two_matching_milestones_of_different_dates_is_excluded_not_a_conflict(self):
         api = FakeApi(group_projects={11: [101]}, milestones={101: [ms("Prototype I", "2026-03-27"), ms("prototype i", "2026-03-28")]})
         m1 = resolve(api, pilot={101: "P01"}).milestones["M1"]
-        self.assertEqual((m1["status"], sorted(m1["observed_dates"])), ("conflicting_deadlines", ["2026-03-27", "2026-03-28"]))
+        self.assertEqual((m1["status"], m1["valid_votes"]), ("no_reliable_date", 0))
+        self.assertEqual(m1["ambiguous_projects"], {"P01": ["2026-03-27", "2026-03-28"]})
+        self.assertEqual(sorted(m1["observed_dates"]), ["2026-03-27", "2026-03-28"])           # kept as evidence
 
     def test_explicit_group_override_resolves_the_conflict_and_keeps_the_evidence(self):
         api = self.api()
@@ -171,6 +177,105 @@ class ConflictingDeadlines(unittest.TestCase):
                                   102: [ms("Prototype I", "2026-04-03"), ms("Prototype II", "2026-05-01")]})
         res = resolve(api)
         self.assertEqual([res.milestones[k]["status"] for k in ("M1", "M2")], ["conflicting_deadlines", "resolved"])
+
+
+class MajorityRule(unittest.TestCase):
+    """Strict majority (> 50% of the valid votes); one vote per project; ambiguous projects excluded; explicit configuration wins."""
+
+    def votes(self, *dates, extra=None, commits=None):
+        """One member project per entry (ids 101, 102, ...); None = no milestone, a list = several entries."""
+        milestones = {}
+        for i, d in enumerate(dates, start=101):
+            milestones[i] = [] if d is None else [ms("Prototype I", x) for x in (d if isinstance(d, list) else [d])]
+        return FakeApi(group_projects={11: list(milestones)}, milestones=milestones, commits=commits or {}, page_size=50)
+
+    def test_two_of_three_is_a_strict_majority_and_the_dissenter_is_recorded(self):
+        api = self.votes("2026-03-27", "2026-04-03", "2026-04-03", commits={(101, CUT_0403): "c101", (102, CUT_0403): "c102"})
+        res = resolve(api, pilot={101: "P01", 102: "P02", 103: "P03"})
+        m1 = res.milestones["M1"]
+        self.assertEqual((m1["status"], m1["due_date"], m1["origin"]), ("resolved", "2026-04-03", "group_majority"))
+        self.assertEqual((m1["vote_counts"], m1["valid_votes"]), ({"2026-03-27": 1, "2026-04-03": 2}, 3))
+        self.assertEqual(m1["votes"], {"2026-03-27": ["P01"], "2026-04-03": ["P02", "P03"]})
+        self.assertTrue(any("strict majority" in w and "2 of 3" in w and "2026-03-27" in w and "P01" in w for w in m1["warnings"]))
+        dissenter, = select(api, 101, "P01", res, MS[:1])
+        self.assertEqual((dissenter.status, dissenter.commit_sha, dissenter.deadline_origin), ("selected", "c101", "group_deadline_over_own_date"))
+        self.assertTrue(any("2026-03-27" in w and "differs" in w for w in dissenter.warnings))
+        winner, = select(api, 102, "P02", res, MS[:1])
+        self.assertEqual((winner.commit_sha, winner.deadline_origin), ("c102", "own_milestone"))
+
+    def test_a_tie_is_not_a_majority(self):
+        for dates in (("2026-03-27", "2026-04-03"), ("2026-03-27", "2026-03-27", "2026-04-03", "2026-04-03")):
+            with self.subTest(dates):
+                m1 = resolve(self.votes(*dates)).milestones["M1"]
+                self.assertEqual((m1["status"], m1["due_date"]), ("conflicting_deadlines", None))
+
+    def test_a_plurality_without_more_than_half_is_not_a_majority(self):
+        m1 = resolve(self.votes("2026-03-27", "2026-03-27", "2026-04-03", "2026-04-10")).milestones["M1"]        # 2 of 4 = exactly 50%
+        self.assertEqual((m1["status"], m1["vote_counts"]), ("conflicting_deadlines", {"2026-03-27": 2, "2026-04-03": 1, "2026-04-10": 1}))
+
+    def test_three_of_five_is_a_majority(self):
+        m1 = resolve(self.votes("2026-03-27", "2026-04-03", "2026-04-03", "2026-04-03", "2026-04-10")).milestones["M1"]
+        self.assertEqual((m1["status"], m1["due_date"]), ("resolved", "2026-04-03"))
+
+    def test_members_without_a_vote_do_not_dilute_the_majority(self):
+        m1 = resolve(self.votes("2026-03-27", "2026-03-27", "2026-04-03", None, None, None)).milestones["M1"]       # 2 of 3 VALID votes (not 2 of 6)
+        self.assertEqual((m1["status"], m1["due_date"], m1["valid_votes"]), ("resolved", "2026-03-27", 3))
+
+    def test_duplicate_entries_of_one_project_count_once(self):
+        # if the duplicates counted twice the vote would be 2:2 (a tie); one vote per project gives 1:2
+        api = self.votes(["2026-03-27", "2026-03-27"], "2026-04-03", "2026-04-03")
+        m1 = resolve(api, pilot={101: "P01"}).milestones["M1"]
+        self.assertEqual((m1["status"], m1["due_date"], m1["vote_counts"]), ("resolved", "2026-04-03", {"2026-03-27": 1, "2026-04-03": 2}))
+        # and two identical entries do not make a project ambiguous
+        self.assertEqual(m1["ambiguous_projects"], {})
+
+    def test_duplicate_entries_cannot_manufacture_a_majority(self):
+        m1 = resolve(self.votes(["2026-03-27"] * 5, "2026-04-03", "2026-04-03")).milestones["M1"]      # one project, five identical entries
+        self.assertEqual((m1["due_date"], m1["vote_counts"]), ("2026-04-03", {"2026-03-27": 1, "2026-04-03": 2}))
+
+    def test_ambiguous_projects_are_excluded_from_the_vote_and_recorded(self):
+        api = self.votes(["2026-03-27", "2026-05-01"], "2026-04-03", "2026-04-03")
+        res = resolve(api, pilot={101: "P01", 102: "P02", 103: "P03"})
+        m1 = res.milestones["M1"]
+        self.assertEqual((m1["status"], m1["due_date"], m1["origin"], m1["valid_votes"]), ("resolved", "2026-04-03", "group_consensus", 2))
+        self.assertEqual(m1["ambiguous_projects"], {"P01": ["2026-03-27", "2026-05-01"]})
+        self.assertEqual(m1["votes"], {"2026-04-03": ["P02", "P03"]})
+        self.assertEqual(m1["observed_dates"]["2026-03-27"], ["P01"])
+        self.assertTrue(any("excluded from the vote" in w and "P01" in w for w in m1["warnings"]))
+        snap, = select(api, 101, "P01", res, MS[:1])
+        self.assertEqual(snap.deadline_origin, "group_deadline_over_own_date")
+
+    def test_excluding_an_ambiguous_project_can_leave_a_tie(self):
+        m1 = resolve(self.votes(["2026-03-27", "2026-04-03"], "2026-03-27", "2026-04-03")).milestones["M1"]
+        self.assertEqual((m1["status"], m1["valid_votes"]), ("conflicting_deadlines", 2))
+
+    def test_projects_without_a_valid_date_do_not_vote(self):
+        api = FakeApi(group_projects={11: [101, 102, 103]},
+                      milestones={101: [ms("Prototype I", "2026-03-27")], 102: [ms("Prototype I", None)], 103: [ms("Prototype I", "27.03.2026")]})
+        m1 = resolve(api, pilot={101: "P01", 102: "P02", 103: "P03"}).milestones["M1"]
+        self.assertEqual((m1["status"], m1["valid_votes"], m1["undated_matches"]), ("resolved", 1, ["P02", "P03"]))
+
+    def test_explicit_group_deadline_takes_precedence_over_a_strict_majority(self):
+        api = self.votes("2026-03-27", "2026-04-03", "2026-04-03")
+        m1 = resolve(api, overrides={"M1": "2026-03-27"}).milestones["M1"]
+        self.assertEqual((m1["status"], m1["due_date"], m1["origin"]), ("resolved", "2026-03-27", "override_group"))
+        self.assertEqual(m1["vote_counts"], {"2026-03-27": 1, "2026-04-03": 2})                    # the vote stays as evidence
+        self.assertTrue(any("override" in w and "2026-04-03" in w for w in m1["warnings"]))
+
+    def test_explicit_milestone_level_date_also_beats_a_majority(self):
+        api = self.votes("2026-03-27", "2026-04-03", "2026-04-03")
+        m1 = resolve(api, milestones=[{"key": "M1", "title_regex": r"^Prototype I$", "due_date": "2026-03-27"}]).milestones["M1"]
+        self.assertEqual((m1["due_date"], m1["origin"]), ("2026-03-27", "override_milestone_config"))
+
+    def test_the_outcome_is_independent_of_member_order(self):
+        a = resolve(self.votes("2026-03-27", "2026-04-03", "2026-04-03")).as_dict()
+        b = resolve(self.votes("2026-04-03", "2026-04-03", "2026-03-27")).as_dict()
+        self.assertEqual(a["milestones"]["M1"]["due_date"], b["milestones"]["M1"]["due_date"])
+        self.assertEqual(a["milestones"]["M1"]["vote_counts"], b["milestones"]["M1"]["vote_counts"])
+
+    def test_the_rule_text_documents_the_majority(self):
+        self.assertIn("MORE than 50%", ss.GROUP_DEADLINE_RULE)
+        self.assertIn("precedence", ss.GROUP_DEADLINE_RULE)
 
 
 class NoReliableDate(unittest.TestCase):
@@ -486,6 +591,31 @@ class SelectionOnlyReport(unittest.TestCase):
         self.assertIn("resolved", out)
         self.assertNotIn("CONFLICTING", out)
         self.assertRegex(out, r"unresolved.*0 of 2")
+
+    def test_plan_shows_candidate_dates_vote_counts_excluded_projects_and_the_selected_date(self):
+        record = dict(status="resolved", due_date="2026-04-03", origin="group_majority", valid_votes=3,
+                      observed_dates={"2026-03-27": ["P01", "member-03"], "2026-04-03": ["P02", "member-01"]},
+                      votes={"2026-03-27": ["P01"], "2026-04-03": ["P02", "member-01"]}, vote_counts={"2026-03-27": 1, "2026-04-03": 2},
+                      ambiguous_projects={"member-03": ["2026-03-27", "2026-05-01"]}, warnings=["resolved by strict majority: 2026-04-03 has 2 of 3 valid votes"])
+        self.world.resolutions["G01"] = group_resolution_for("G01", **record)
+        self.world.resolutions["G02"] = group_resolution_for("G02")
+        _code, out = self.plan()
+        self.assertIn("G01 M1: RESOLVED", out)
+        self.assertIn("[group_majority]", out)
+        self.assertIn("votes 2 of 3", out)
+        self.assertIn("2026-03-27: 1 (P01)", out)
+        self.assertIn("2026-04-03: 2 (P02, member-01)", out)
+        self.assertIn("excluded (ambiguous): member-03 (2026-03-27, 2026-05-01)", out)
+        import csv
+        with open(os.path.join(self.tmp, "results", "exp1", "derived", "selection_groups.csv"), encoding="utf-8") as fh:
+            row = next(csv.DictReader(fh))
+        self.assertEqual((row["status"], row["due_date"], row["origin"], row["valid_votes"]), ("resolved", "2026-04-03", "group_majority", "3"))
+        self.assertIn("2026-04-03: 2 (P02, member-01)", row["votes"])
+        self.assertIn("member-03", row["ambiguous_projects"])
+
+    def test_a_group_without_a_majority_lists_the_votes_in_the_report(self):
+        _code, out = self.plan()                                    # setUp: G01 conflicting
+        self.assertIn("no strict majority", out)
 
 
 class _LegacyBaseline(unittest.TestCase):

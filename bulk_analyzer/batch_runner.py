@@ -820,6 +820,11 @@ def _dates_text(observed: dict) -> str:
     return " | ".join(f"{d} <- {', '.join(refs)}" for d, refs in observed.items())
 
 
+def _votes_text(rec: dict) -> str:
+    votes = rec.get("votes") or {}
+    return " | ".join(f"{d}: {len(refs)} ({', '.join(refs)})" for d, refs in votes.items())
+
+
 def build_selection_report(cfg: dict, projects: list[dict], selection: dict[str, list[dict]], groups: dict[str, dict]) -> dict:
     """The selection-only report: console lines plus CSV rows. Pseudonymous labels / member refs only (no GitLab ids, names or paths)."""
     lines: list[str] = []
@@ -840,19 +845,27 @@ def build_selection_report(cfg: dict, projects: list[dict], selection: dict[str,
                     if rec["origin"] == "group_consensus":
                         with_date = res["member_count"] - len(rec["members_without_match"]) - len(rec["undated_matches"])
                         detail = f"due {rec['due_date']} [group_consensus]  {with_date} of {res['member_count']} members have a dated matching milestone"
+                    elif rec["origin"] == "group_majority":
+                        detail = (f"due {rec['due_date']} [group_majority]  votes {rec['vote_counts'][rec['due_date']]} of {rec['valid_votes']}  "
+                                  f"candidates: {_votes_text(rec)}")
                     else:
                         detail = f"due {rec['due_date']} [{rec['origin']}]  observed: {_dates_text(rec['observed_dates']) or 'none'}"
                     lines.append(f"{glabel} {key}: RESOLVED  {detail}")
                 elif status == "conflicting_deadlines":
-                    lines.append(f"{glabel} {key}: CONFLICTING_DEADLINES  {_dates_text(rec['observed_dates'])}  -> no commit is selected for this group")
+                    lines.append(f"{glabel} {key}: CONFLICTING_DEADLINES  no strict majority of {rec.get('valid_votes', '?')} valid votes: "
+                                 f"{_votes_text(rec) or _dates_text(rec['observed_dates'])}  -> no commit is selected for this group")
                 else:
                     extra = f"; {len(rec['undated_matches'])} matching milestone(s) without a due date ({', '.join(rec['undated_matches'])})" if rec["undated_matches"] else ""
-                    lines.append(f"{glabel} {key}: NO_RELIABLE_DATE  0 of {res['member_count']} members have a dated matching milestone{extra}  -> no commit is selected for this group")
+                    lines.append(f"{glabel} {key}: NO_RELIABLE_DATE  0 valid votes of {res['member_count']} members{extra}  -> no commit is selected for this group")
+                if rec.get("ambiguous_projects"):
+                    lines.append("    excluded (ambiguous): " + "; ".join(f"{r} ({', '.join(d)})" for r, d in rec["ambiguous_projects"].items()))
                 for w in rec["warnings"]:
                     lines.append(f"    warning: {w}")
                 group_rows.append({"group": glabel, "milestone": key, "status": status, "due_date": rec["due_date"] or "", "origin": rec["origin"] or "",
                                    "member_count": res["member_count"],
                                    "observed_dates": _dates_text(rec["observed_dates"]),
+                                   "votes": _votes_text(rec), "valid_votes": rec.get("valid_votes", ""),
+                                   "ambiguous_projects": "; ".join(f"{r} ({', '.join(d)})" for r, d in (rec.get("ambiguous_projects") or {}).items()),
                                    "undated_matches": ",".join(rec["undated_matches"]),
                                    "members_without_match": ",".join(rec["members_without_match"]),
                                    "warnings": "; ".join(rec["warnings"])})
@@ -879,9 +892,9 @@ def build_selection_report(cfg: dict, projects: list[dict], selection: dict[str,
         lines.append(f"selection summary: groups {len(shown)} - unresolved group deadlines: {len(cells)} of {n_cells} "
                      f"(conflicting {counts['conflicting_deadlines']}, no reliable date {counts['no_reliable_date']}) - snapshots selected: {selected} of {total}")
         if cells:
-            lines.append("SELECTION INCOMPLETE: the unresolved group deadlines are NOT guessed; the affected snapshots are recorded as not_selected.")
+            lines.append("SELECTION INCOMPLETE: groups without a strict majority or without a valid vote are NOT guessed; the affected snapshots are recorded as not_selected.")
             lines.append("  To resolve one, set the deadline explicitly in the experiment config (groups.<label>.due_dates.<milestone>: 'YYYY-MM-DD', e.g. from the "
-                         "course schedule); the observed dates above are kept as evidence. Re-plan under a new experiment_id (the config hash is part of the manifest).")
+                         "course schedule; explicit dates take precedence over votes); the votes above are kept as evidence. Re-plan under a new experiment_id (the config hash is part of the manifest).")
     else:
         lines.append(f"selection summary: deadline_scope project - snapshots selected: {selected} of {total}")
     return {"lines": lines, "group_rows": group_rows, "snapshot_rows": snapshot_rows, "unresolved": cells}

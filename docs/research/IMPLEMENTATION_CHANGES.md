@@ -244,7 +244,7 @@ Input: the author's instruction to restore the baseline group-level resolution (
 * Not validated: the real GitLab API (pagination headers on group endpoints, shared/archived projects), real course data, `plan` against real groups.
 
 ### 11.4 Decisions for the author
-1. **Q-G1** (closed by the author, 2026-12-20): conflicts stay "report, resolve explicitly"; no automatic rule.
+1. **Q-G1** — first closed as "report only", then superseded by D-39 (§12).
 2. Are `groups:` ids obtainable (`candidates --group <course group id>`) and is "group + direct subgroups" the real structure of the course in GitLab?
 3. Compare the earlier pipeline's M1/M2 selections with `plan` for the same groups (T-S2).
 4. Open items of §10.3 / §9.3 / §8.3 unchanged.
@@ -256,3 +256,17 @@ Input: the author's instruction to restore the baseline group-level resolution (
 | Phase 2f commit | `git log 2f95b2a..HEAD` on `claude/peaceful-allen-9ozqix` |
 | Tool | analyzer `1.3.0` (unchanged); pipeline = commit + `workflow_sha256` (workflow unchanged; `milestone_rules` in the manifest is new) |
 | Tests | Python 207/207; C# unchanged (203/203 at `2f95b2a`) |
+
+## 12. Phase 2g — strict-majority rule for conflicting group deadlines; Windows workload fix integrated
+
+Input: the author's instruction (supersedes "report only"): resolve conflicting group-level deadlines by a strict majority; explicit configured dates take precedence; record everything; add tests and document; integrate `pilot/group-deadline-workload-fix`. No analyzer, metric or threshold code touched (analyzer `1.3.0`).
+
+| ID | Change | Class | Impact |
+|---|---|---|---|
+| C38 | `resolve_group_deadlines`: **one vote per project** with exactly one valid date (a set of dates per project: duplicates count once); projects with several different dates are **ambiguous → excluded** (`ambiguous_projects`, kept in `observed_dates` as evidence, warned); one voted date → `group_consensus`; otherwise the date with `count*2 > valid_votes` → `group_majority` (+ warning naming dissenters); else `conflicting_deadlines`; no valid vote → `no_reliable_date`; explicit overrides first (unchanged precedence) | methodological (author) | **selection only**; a project with two different matching milestones no longer causes a conflict, it is excluded |
+| C39 | Record: `votes`, `vote_counts`, `valid_votes`, `ambiguous_projects`, origin `group_majority`; snapshot `deadline_origin = group_deadline_over_own_date` (+ warning) when a project's own date differs or is ambiguous; `plan`/CSV show candidates, counts, voters, exclusions, selected date | audit trail | — |
+| C40 | Merge of `pilot/group-deadline-workload-fix` (`32c574b`, author): `dotnet_environment._refresh_installed_workloads` accepts `dotnet workload list --machine-readable` entries given as strings or objects. Merged unchanged (merge commit); not part of the analysis path of the batch runner | integration | — |
+
+**Validation.** The three tests that encoded the superseded rule failed first (2-of-3 now a majority; an ambiguous project is now excluded instead of a conflict) and were rewritten; 16 net new tests (majority 2/3, 3/5, ties 1:1 and 2:2, 2 of 4 plurality, non-voters do not dilute, duplicates count once and cannot manufacture a majority, ambiguous excluded, exclusion can leave a tie, invalid/undated do not vote, explicit date beats majority, order independence, report/CSV content). Python **223/223** (207 before). The merged workload fix has no test of its own in this repository (not exercised here). **Not validated:** real GitLab data; how often majorities of 2 of 3 occur.
+
+**Open:** Q-G3 minimum number of voters (a thin majority of 2 of 3); the earlier items of §11.4.

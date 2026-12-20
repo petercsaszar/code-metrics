@@ -74,24 +74,32 @@ inherited it). `deadline_scope: group` (default) does the same, with these diffe
 | Situation in a practical group | Baseline (`milestone_commit_finder.py`) | `deadline_scope: group` |
 |---|---|---|
 | members agree on the date (some members have no milestone) | that date for all members | same; each snapshot records `deadline_origin` = `own_milestone` / `inherited_from_group` |
-| members disagree | the best-scoring project's date, first one on ties — **silently** | `conflicting_deadlines`: all observed dates and who has them are reported; **no commit is selected** |
-| no member has a dated matching milestone | group skipped, one console line | `no_reliable_date`: reported; **no commit is selected** |
+| members disagree | the best-scoring project's date, first one on ties — **silently** | **strict majority** (> 50% of the valid votes, one vote per project) selects that date, reported with all candidate dates, vote counts and dissenters; **no strict majority** (e.g. a tie): `conflicting_deadlines`, **no commit is selected** |
+| no member has a valid vote | group skipped, one console line | `no_reliable_date`: reported; **no commit is selected** |
 | title matching | fuzzy `partial_ratio > 70` (scores "Prototype I" = 100 against "Prototype II") | anchored regular expressions (`milestones[].title_regex`) |
 | cut-off | commits `until` 00:00 of the due date (deadline day excluded) | end of the due day (23:59:59) in `timezone`, converted to UTC; default branch pinned |
 | members | group's projects + projects of its direct subgroups | same (explicit `include_subgroups=false`; deeper subgroups ignored; all pages read) |
 
-Reliability warnings (reported, nothing is changed): a date resting on a **single** member project; consecutive milestone dates that do not increase.
-A configured project that is not a member of its configured group is `project_not_in_group` (it never receives that group's date).
+**Voting rule (author decision 2026-12-20, D-39):** every project with a *valid, unambiguous* date for the milestone casts **one** vote. Duplicate
+entries with the same date count once. A project whose matching milestones carry **several different dates** is *ambiguous*: it is excluded from the
+vote and listed (`ambiguous_projects`). Projects without a matching milestone, with a milestone without (valid) due date, or outside the group do not
+vote and do not dilute the majority. One distinct voted date: it is the deadline (`group_consensus`). Several: the date with **more than 50% of the
+valid votes** wins (`group_majority`; 2 of 3, 3 of 5, 3 of 4 — but not 1 of 2, 2 of 4 or 2 of 5 with a 2-2-1 split). The selected date applies to every
+member; a dissenting project is analysed at the group's deadline, flagged `deadline_origin = group_deadline_over_own_date`. **An explicit due date in
+the config (`groups.<label>.due_dates`, or the per-milestone `due_date`) always takes precedence over any vote.**
 
-`plan` prints, per group and milestone, `RESOLVED` / `CONFLICTING_DEADLINES` / `NO_RELIABLE_DATE` with the supporters of every date, then every
+Reliability warnings (reported, nothing is changed): a date resting on a **single** member project; consecutive milestone dates that do not increase.
+A strict-majority resolution always carries a warning naming the dissenting dates and projects. A configured project that is not a member of its configured group is `project_not_in_group` (it never receives that group's date).
+
+`plan` prints, per group and milestone, `RESOLVED` (with `[group_consensus]`, `[group_majority]` + votes, or an override) / `CONFLICTING_DEADLINES` / `NO_RELIABLE_DATE`, the candidate dates with vote counts and voters, the projects excluded as ambiguous and the selected date, then every
 project snapshot, then a summary line (`unresolved group deadlines: n of m`). It also writes `derived/selection_groups.csv` and
-`derived/selection_snapshots.csv` (pseudonymous labels and member refs only; GitLab ids stay in `private/`). `run` records unresolved snapshots as
+`derived/selection_snapshots.csv` (`selection_groups.csv` has `votes`, `valid_votes`, `ambiguous_projects`; pseudonymous labels and member refs only; GitLab ids stay in `private/`). `run` records unresolved snapshots as
 `not_selected` with the status as reason, so the accounting is complete.
 
-**Resolving a reported conflict or missing date is your decision, never the runner's**: add the deadline explicitly to the config
+**A tie, a split without strict majority or a missing date is your decision, never the runner's**: add the deadline explicitly to the config
 (`groups.<label>.due_dates.<milestone>: 'YYYY-MM-DD'`, e.g. from the course schedule). It is recorded in the manifest and the observed dates stay in the
 report. Because the config hash is part of the manifest, re-plan under a **new `experiment_id`** (or delete `results/<id>/` while no run exists yet).
-No majority/earliest/latest rule is implemented, by author decision (Q-G1 closed, D-36 in `RESEARCH_DECISIONS.md`).
+No earliest/latest rule exists; the only automatic rule is the strict majority above (Q-G1, D-36 → D-39 in `RESEARCH_DECISIONS.md`).
 
 ## 3b. Continuing the pilot without mixing pipeline versions (since 2026-12-20)
 Every `run.json` now records the pipeline identity (commit, dirty flag, workflow hash). Results may be pooled only if these are identical, and `run` enforces it. **Every new commit — also documentation-only — is a new pipeline version**, so the experiment you started with an earlier commit cannot be continued; this is intended.

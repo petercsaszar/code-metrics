@@ -32,11 +32,14 @@ from typing import Callable
 from zoneinfo import ZoneInfo
 
 GROUP_DEADLINE_RULE = (
-    "The deadline of a milestone is read from ALL member projects of the practical group (the group's projects plus the projects of its direct "
-    "subgroups) whose milestone title matches the configured regular expression and has a due date. One distinct date: that date is the deadline "
-    "of every member (a project without its own milestone inherits it). Several distinct dates: conflicting_deadlines, NO commit is selected. "
-    "No dated matching milestone: no_reliable_date, NO commit is selected. Explicit due_date overrides in the experiment configuration are the "
-    "only way to resolve a conflict or a missing date; they are recorded together with the observed dates.")
+    "The deadline of a milestone is voted on by the member projects of the practical group (the group's projects plus the projects of its direct "
+    "subgroups). A project votes once if its milestone title matches the configured regular expression and all its matching milestones that carry a "
+    "valid due date agree on one date (duplicate entries with the same date count once). A project whose matching milestones carry several different "
+    "dates is ambiguous and is excluded from the vote (recorded). One distinct voted date: that date (group_consensus). Several: the date with MORE "
+    "than 50% of the valid votes is selected (group_majority); without a strict majority (e.g. a tie) the status is conflicting_deadlines and NO commit "
+    "is selected. No valid vote: no_reliable_date, NO commit is selected. An explicit due_date override in the experiment configuration always takes "
+    "precedence; it is recorded together with the observed dates and votes. The selected date applies to every member of the group (a project without "
+    "its own milestone inherits it).")
 
 # get(path, params) -> (json_payload, response_headers). Injected: real implementation wraps requests + token.
 HttpGet = Callable[[str, dict], tuple]
@@ -212,8 +215,10 @@ def resolve_group_deadlines(get: HttpGet, group_id: int | str, milestones: list[
     expressions, not fuzzy scores). Per milestone key the record holds
       status          resolved | conflicting_deadlines | no_reliable_date
       due_date        the deadline (only when resolved)
-      origin          group_consensus | override_group | override_milestone_config
-      observed_dates  {date: [refs]}      every distinct due date found in the group and who has it
+      origin          group_consensus | group_majority | override_group | override_milestone_config
+      observed_dates  {date: [refs]}      every distinct valid due date found in the group and who has it (ambiguous projects included)
+      votes, vote_counts, valid_votes     the votes: one per project with ONE valid date (ambiguous projects excluded)
+      ambiguous_projects {ref: [dates]}   projects whose matching milestones carry several different dates (excluded from the vote)
       undated_matches [refs]              members with a matching milestone that has no (valid) due date
       members_without_match [refs]
       titles, warnings
@@ -240,7 +245,8 @@ def resolve_group_deadlines(get: HttpGet, group_id: int | str, milestones: list[
     records: dict[str, dict] = {}
     for spec in milestones:
         key = spec["key"]
-        observed: dict[str, list[str]] = {}
+        observed: dict[str, list[str]] = {}          # every valid date found -> refs (ambiguous projects included: evidence)
+        ambiguous: dict[str, list[str]] = {}         # ref -> its several different dates (excluded from the vote)
         undated: list[str] = []
         without: list[str] = []
         titles: set[str] = set()
@@ -250,32 +256,50 @@ def resolve_group_deadlines(get: HttpGet, group_id: int | str, milestones: list[
                 without.append(ref)
                 continue
             titles.update(m.get("title", "") for m in matches)
-            dated = {str(m["due_date"]).strip() for m in matches if _valid_date(m.get("due_date"))}
+            dated = {str(m["due_date"]).strip() for m in matches if _valid_date(m.get("due_date"))}    # a set: duplicate entries count once
             if not dated:
                 undated.append(ref)
             for date in dated:
                 observed.setdefault(date, []).append(ref)
+            if len(dated) > 1:
+                ambiguous[ref] = sorted(dated)
+        votes = {d: sorted(r for r in refs_ if r not in ambiguous) for d, refs_ in sorted(observed.items())}
+        votes = {d: r for d, r in votes.items() if r}
+        valid = sum(len(r) for r in votes.values())
         record = {"milestone_key": key, "status": "no_reliable_date", "due_date": None, "origin": None,
                   "observed_dates": {d: sorted(r) for d, r in sorted(observed.items())},
+                  "votes": votes, "vote_counts": {d: len(r) for d, r in votes.items()}, "valid_votes": valid,
+                  "ambiguous_projects": ambiguous,
                   "undated_matches": undated, "members_without_match": without, "titles": sorted(titles), "warnings": []}
+        if ambiguous:
+            record["warnings"].append("excluded from the vote as ambiguous (several matching milestones with different dates): "
+                                      + "; ".join(f"{r} ({', '.join(d)})" for r, d in ambiguous.items()))
 
         override, origin = overrides.get(key), "override_group"
         if override is None and spec.get("due_date") is not None:
             override, origin = spec["due_date"], "override_milestone_config"
-        if override is not None:
+        if override is not None:                                           # explicit configuration always wins
             record.update(status="resolved", due_date=str(override), origin=origin)
             if observed and (len(observed) > 1 or str(override) not in observed):
                 seen = "; ".join(f"{d} ({', '.join(r)})" for d, r in record["observed_dates"].items())
                 record["warnings"].append(f"explicit due date override {override} replaces the dates observed in the group: {seen}")
             elif not observed:
                 record["warnings"].append(f"explicit due date override {override}: no dated matching milestone exists in the group")
-        elif len(observed) == 1:
-            (date, supporters), = record["observed_dates"].items()
+        elif valid == 0:
+            pass                                                           # no_reliable_date
+        elif len(votes) == 1:
+            (date, supporters), = votes.items()
             record.update(status="resolved", due_date=date, origin="group_consensus")
             if len(supporters) == 1 and len(ordered) > 1:
                 record["warnings"].append(f"deadline rests on a single member project ({len(supporters)} of {len(ordered)} members have a dated matching milestone)")
-        elif len(observed) > 1:
-            record["status"] = "conflicting_deadlines"
+        else:
+            top, supporters = max(votes.items(), key=lambda kv: (len(kv[1]), kv[0]))
+            if len(supporters) * 2 > valid:                                # strictly more than 50% of the valid votes
+                record.update(status="resolved", due_date=top, origin="group_majority")
+                others = "; ".join(f"{d} x{len(r)} ({', '.join(r)})" for d, r in votes.items() if d != top)
+                record["warnings"].append(f"resolved by strict majority: {top} has {len(supporters)} of {valid} valid votes; dissenting: {others}")
+            else:
+                record["status"] = "conflicting_deadlines"
         records[key] = record
 
     previous: tuple[str, str] | None = None            # deadlines of consecutive milestones must increase (reported, never corrected)
@@ -311,18 +335,25 @@ def select_group_member_snapshots(get: HttpGet, project_id: int | str, project_r
         if record["status"] != "resolved":
             snap.status = record["status"]
             snap.group_dates = sorted(record["observed_dates"])
-            snap.warnings.append("conflicting due dates in the group: " + "; ".join(f"{d} ({', '.join(r)})" for d, r in record["observed_dates"].items())
+            snap.warnings.append("no strict majority among the group's votes: " + "; ".join(f"{d} x{len(r)} ({', '.join(r)})" for d, r in record.get("votes", {}).items())
                                  if record["status"] == "conflicting_deadlines"
                                  else "no member project of the group has a dated milestone matching this key")
             results.append(snap)
             continue
 
-        own = any(project_ref in refs for refs in record["observed_dates"].values())
         if record["origin"] in ("override_group", "override_milestone_config"):
             snap.deadline_origin = "override"
             snap.warnings.append(f"due_date taken from the experiment configuration override ({record['origin']})")
         else:
-            snap.deadline_origin = "own_milestone" if own else "inherited_from_group"
+            own_dates = [d for d, refs in record["observed_dates"].items() if project_ref in refs]
+            if project_ref in record.get("ambiguous_projects", {}):
+                snap.deadline_origin = "group_deadline_over_own_date"
+                snap.warnings.append(f"the project's own matching milestones are ambiguous ({', '.join(own_dates)}); the group deadline {record['due_date']} was used")
+            elif own_dates and own_dates != [record["due_date"]]:
+                snap.deadline_origin = "group_deadline_over_own_date"
+                snap.warnings.append(f"the project's own milestone date {own_dates[0]} differs from the group deadline {record['due_date']} (strict majority)")
+            else:
+                snap.deadline_origin = "own_milestone" if own_dates else "inherited_from_group"
         snap.milestone_title = record["titles"][0] if record["titles"] else None
         snap.warnings.extend(record["warnings"])
         _attach_commit(get, project_id, snap, branch, record["due_date"], timezone)

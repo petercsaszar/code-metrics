@@ -16,8 +16,9 @@ selection_criteria: >
 # How the milestone DEADLINE is resolved (restores the baseline's group-level rule, see docs/research/EXPERIMENT_PROTOCOL.md section 3a):
 #   group   (default): the deadline of a milestone is a property of the practical group. It is read from ALL member projects of the group
 #                      (the group's projects + the projects of its direct subgroups), so a project without its own milestone inherits it.
-#                      Disagreeing dates -> conflicting_deadlines, no dated matching milestone -> no_reliable_date: NO commit is selected and
-#                      nothing is guessed; the affected snapshots are accounted as not_selected. Resolve them only by an explicit due_dates entry below.
+#                      Each project votes once (ambiguous projects are excluded). Disagreeing dates: the date with MORE than 50% of the valid votes wins
+#                      (group_majority); no strict majority -> conflicting_deadlines, no valid vote -> no_reliable_date: NO commit is selected and nothing
+#                      is guessed; the affected snapshots are accounted as not_selected. An explicit due_dates entry below ALWAYS takes precedence over votes.
 #   project:           each project's own milestone only (the Phase 2c behaviour).
 deadline_scope: group
 
