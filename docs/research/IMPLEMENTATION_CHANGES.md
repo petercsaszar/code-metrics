@@ -270,3 +270,8 @@ Input: the author's instruction (supersedes "report only"): resolve conflicting 
 **Validation.** The three tests that encoded the superseded rule failed first (2-of-3 now a majority; an ambiguous project is now excluded instead of a conflict) and were rewritten; 16 net new tests (majority 2/3, 3/5, ties 1:1 and 2:2, 2 of 4 plurality, non-voters do not dilute, duplicates count once and cannot manufacture a majority, ambiguous excluded, exclusion can leave a tie, invalid/undated do not vote, explicit date beats majority, order independence, report/CSV content). Python **223/223** (207 before). The merged workload fix has no test of its own in this repository (not exercised here). **Not validated:** real GitLab data; how often majorities of 2 of 3 occur.
 
 **Open:** Q-G3 minimum number of voters (a thin majority of 2 of 3); the earlier items of §11.4.
+
+
+## 13. Offline RQ1/RQ2 analysis script (2026-12-20, uncommitted pending approval)
+
+New `bulk_analyzer/paper_results.py` + `tests/test_paper_results.py` (33 tests, hand-derived expectations). It only reads existing `metrics.json`/`run.json`; no analyzer, metric, threshold or runner change (analyzer stays 1.3.0). Python suite 256/256. Usage, scopes, denominators, limitations: `EXPERIMENT_PROTOCOL.md` §3c. Not yet run on real data.

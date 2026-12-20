@@ -125,6 +125,23 @@ python -m bulk_analyzer.batch_runner report    --config experiment.yml     # exp
 * **Reusing finished runs of the previous experiment** (e.g. P01) is *not* supported without mixing. `--allow-mixed-pipeline` exists, writes an override record into the manifest and the report then warns; such results must not be pooled. The P01/M3 equality you verified (5 projects, 0 errors, 443/71 entities, 124 diagnostics) is the acceptance check: the new experiment must reproduce it, which also shows that the pipeline change did not alter an exact-version snapshot.
 * Never pool across experiment ids unless `manifest.environment.analyzer_repository_commit`, `dirty` and `workflow_sha256` of both are identical.
 
+
+## 3c. Offline RQ1/RQ2 analysis of existing exports (`bulk_analyzer/paper_results.py`, since 2026-12-20)
+
+Reads only `<runs>/<repo>/<milestone>/metrics.json` (+ `run.json`); no analyzer, GitLab or network access; metric definitions and configured thresholds are untouched.
+
+```bash
+python -m bulk_analyzer.paper_results --runs results/study-2026-spring-r1/raw --out results/study-2026-spring-r1/derived/paper-results
+```
+
+- **Datasets:** complete snapshots (metrics.json and run.json both `complete`) for descriptive tables; repositories with complete M1, M2 and M3 for longitudinal tables; complete M3 snapshots for the final-milestone scope. Expected counts 145 / 45 / 49 are validated first; a mismatch prints `MISMATCH`, writes nothing and exits with 2 (`--allow-count-mismatch` writes the tables with a banner in `RESULTS.md`; `--expect-snapshots/--expect-longitudinal/--expect-final` change the expectations).
+- **Thresholds:** `reference` = effective thresholds and LCOM size policy read from each export (exports with different configurations are each judged by their own; the configurations are listed in `thresholds_used.csv`). `alternative` (exploratory): Bumpy 2, FPC 4, LCOM4 4, LCOM5 1.0, MI 55, CC 8, Coupling 25; the LCOM size policy stays the export's. Violation = strict `>` (MI: strict `<`); `not_applicable`, `failed` and missing metrics are never zero and never in a denominator.
+- **Denominators:** every rate table lists eligible entities (measured, and for LCOM size-eligible), violating entities, the pooled entity rate, and the repository-equal-weight statistics (mean/median of per-repository rates over repositories with a defined rate; a repository's rate over milestones is the mean of its snapshot rates).
+- **RQ2:** the same 45 repositories at every milestone; per-repository percentage-point changes (M1→M2, M2→M3, M1→M3) with an exploratory exact sign test; matched-entity transitions (never / newly / persistently / no longer flagged) per metric and `any_metric`; introduced, removed and ambiguous-key entities are reported separately (`rq2_entity_turnover.csv`, `rq2_turnover_flagged.csv`) and are never counted as "no longer flagged"; entities whose key occurs twice in a snapshot are excluded from matching and counted (`identifier_uniqueness.csv`); identical consecutive snapshots (same commit or identical export) are flagged per repository pair.
+- **Anonymity:** repositories get stable codes `R001…` (rank of SHA-256(salt|label)); entity ids, names, file names, project names and repository labels are not written. The code-to-label map is only written with `--private-map PATH` (keep it outside the repository). `manifest.json` records file hashes, an input digest, the salt, the command and the timestamp.
+- **Limitations:** listed in `RESULTS.md` (`LIMITATIONS` in the script): complete-only selection bias; repeated measures and nesting (descriptive, no inference except the exploratory sign test); pooled vs repository weighting; unvalidated thresholds; matching by documentation id (renames appear as removed + introduced; a disappearing flag is not proof of improvement); identical snapshots; LCOM eligibility; different entity universes and Unity vs dotnet builds.
+- **Verification so far:** 33 tests with hand-derived expectations on synthetic fixtures (`bulk_analyzer/tests/test_paper_results.py`). Not yet run on the real exports.
+
 ## 4. Expected outputs (`results/<experiment_id>/`, see `DATA_DICTIONARY.md`)
 `manifest.json` · `selection/<label>.json` · `raw/<label>/<M1|M2|M3>/{metrics.json,diagnostics.xml,run.json}` · `private/id_map.json` (never publish) · `derived/accounting.csv` (**one row per configured project × milestone**, 3 × #projects rows; statuses `complete|partial|failed|not_selected|not_run`; column `integrity`) · `derived/calibration/{threshold_sweep.csv,distribution_summary.json,run_accounting.csv}`.
 

@@ -97,3 +97,9 @@ Manifest: `analysis_workflow` (immutable on resume) records the checkout rule, s
 
 ## `run.json` → `pipeline` and the accounting columns for pooling (since 2026-12-20)
 `pipeline = {commit, dirty, workflow_sha256}`: repository commit of the analyzer + Python pipeline, whether the working tree was dirty, and the SHA-256 of the manifest's `analysis_workflow`. Two runs may be pooled only if all three are equal. `accounting.csv` adds `pipeline_commit`, `pipeline_dirty`, `workflow_sha256` (12 chars), `unity_requested_version`, `unity_actual_version`, `unity_version_substituted` (`unity_version` = requested, kept for compatibility). `batch_runner run` refuses to continue an experiment containing finished runs with another (or no) pipeline identity (override: `--allow-mixed-pipeline`, recorded in the manifest and not poolable); `report` prints a warning when identities are mixed and a note when substituted Editors were used.
+
+
+## `derived/paper-results/` (offline RQ1/RQ2 analysis, `bulk_analyzer.paper_results`)
+
+Anonymised aggregates only (repository codes `R001…`; no entity ids/names/files). All rates carry explicit denominators.
+`dataset_validation`, `snapshot_accounting`, `identifier_uniqueness`, `thresholds_used`; RQ1: `rq1_entity_counts`, `rq1_metric_distributions`, `rq1_violation_rates` (pooled + repository-equal-weight), `rq1_flagged_entities` (unique flagged entities, 1/2/3+ metrics), `rq1_cooccurrence`, `rq1_aggregation_comparison` (illustrative, not a canonical project-level metric); RQ2: `rq2_milestone_violation_rates`, `rq2_repo_paired_changes`, `rq2_repo_change_summary`, `rq2_transitions`, `rq2_entity_turnover`, `rq2_turnover_flagged`, `rq2_sensitivity_rates|transitions|direction`; plus `RESULTS.md` and `manifest.json`. Column meanings are in the `RESULTS.md` tables and in `EXPERIMENT_PROTOCOL.md` §3c.
