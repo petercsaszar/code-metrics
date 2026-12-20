@@ -197,7 +197,18 @@ def _refresh_installed_workloads():
         result = _run_command(["dotnet", "workload", "list", "--machine-readable"])
         try:
             data = json.loads(result.stdout or "{}")
-            installed = {item.get("workloadId") for item in data.get("installed", []) if item.get("workloadId")}
+            installed = set()
+
+            for item in data.get("installed", []):
+                if isinstance(item, str):
+                    workload_id = item
+                elif isinstance(item, dict):
+                    workload_id = item.get("workloadId")
+                else:
+                    continue
+
+                if workload_id:
+                    installed.add(workload_id)
             _installed_workloads = installed
         except json.JSONDecodeError:
             _installed_workloads = _parse_workload_list(result.stdout)
