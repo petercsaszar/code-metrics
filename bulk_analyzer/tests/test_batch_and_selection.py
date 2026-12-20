@@ -95,6 +95,8 @@ class Candidates(unittest.TestCase):
         class Fake(br.GitLabWorld):
             def __init__(self): pass
             def _get(self, path, params):
+                if path.endswith("/groups/9/subgroups"):
+                    return [], {}
                 if path.endswith("/groups/9/projects"):
                     return [{"id": 5, "default_branch": "main", "name": "student-secret-name", "path_with_namespace": "grp/secret"}], {}
                 if path.endswith("/languages"):
@@ -104,10 +106,12 @@ class Candidates(unittest.TestCase):
                 if path.endswith("/commits"):
                     return [{"id": "abc", "committed_date": "x"}], {}
                 return {"default_branch": "main"}, {}
-        rows = Fake().candidates(9, MS, "Europe/Budapest")
-        self.assertEqual(rows, [{"gitlab_id": 5, "default_branch": "main", "csharp_percent": 87.5,
-                                 "M1": "selected", "M2": "missing_milestone", "distinct_commits": 1}])
-        self.assertNotIn("secret", json.dumps(rows))
+        groups, projects = Fake().candidates(9, MS, "Europe/Budapest")
+        self.assertEqual(groups, [{"group_gitlab_id": 9, "members": 1, "M1": "resolved", "M1_due": "2026-03-27",
+                                   "M2": "no_reliable_date", "M2_due": None}])
+        self.assertEqual(projects, [{"gitlab_id": 5, "group_gitlab_id": 9, "default_branch": "main", "csharp_percent": 87.5,
+                                     "M1": "selected", "M2": "no_reliable_date", "distinct_commits": 1}])
+        self.assertNotIn("secret", json.dumps([groups, projects]))
 
 
 class ExampleConfig(unittest.TestCase):
@@ -171,7 +175,7 @@ def snap(key, status="selected", sha=None):
 class BatchRunner(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        self.cfg = {"experiment_id": "exp1", "output_root": self.tmp, "timezone": "Europe/Budapest", "_text_sha256": "h1",
+        self.cfg = {"experiment_id": "exp1", "output_root": self.tmp, "timezone": "Europe/Budapest", "_text_sha256": "h1", "deadline_scope": "project",
                     "milestones": [{"key": "M1", "title_regex": "a"}, {"key": "M2", "title_regex": "b"}, {"key": "M3", "title_regex": "c"}],
                     "projects": [{"label": "P01", "gitlab_id": 11, "framework": "wpf"}, {"label": "P02", "gitlab_id": 22, "framework": "unity"}]}
         self.paths = br.Paths(os.path.join(self.tmp, "exp1"))

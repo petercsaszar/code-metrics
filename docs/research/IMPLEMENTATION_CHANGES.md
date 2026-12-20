@@ -221,3 +221,38 @@ Input: the author's report that the automated P01/M3 run **exactly reproduces** 
 | Tool | analyzer `1.3.0` (unchanged DLL); pipeline = commit + `workflow_sha256` (new `version_policy` key in `analysis_workflow`) |
 | Tests | Python 159/159 (see §10.2); C# 203/203 and experiments unchanged |
 
+## 11. Phase 2f — group-level milestone deadlines and the selection-only report
+
+Input: the author's instruction to restore the baseline group-level resolution (`get_subgroup_milestone_date`, `get_milestone_commits` at `f1de9ce`) in the batch runner while keeping the end-of-day cut-off, time zone handling and reproducibility, to report conflicting deadlines and groups without a reliable date explicitly (no guessing), to add regression tests and to provide a selection-only report before any analysis. No analyzer, metric or threshold code was touched (analyzer stays `1.3.0`).
+
+### 11.1 Baseline → new (read from the code at `f1de9ce`)
+`get_milestone_commits`: practical groups = direct subgroups of the configured group (none → the group itself). `get_subgroup_milestone_date`: for every member project (`get_projects`: the group's projects + the projects of its direct subgroups) `get_project_milestone_date` returns the due date of the best fuzzy match (`partial_ratio > 70`, strict `>`, milestones without a due date skipped); the project with the highest score wins, the first one on ties. That date is used for **all** projects of the group; commits are queried `until` 00:00 of that date. A group without a date: console line, no result entry. No pagination.
+
+### 11.2 Changes
+| ID | Change | Class | Impact |
+|---|---|---|---|
+| C33 | `snapshot_selection.list_group_projects` / `resolve_group_deadlines` / `select_group_member_snapshots`: group deadline from all members (baseline depth rule, explicit `include_subgroups=false`, all pages), anchored regexes, inheritance, shared cut-off and commit lookup (`_attach_commit`, extracted from `select_snapshots`, behaviour unchanged) | restoration + improvement | selection only; no metric affected |
+| C34 | New statuses `conflicting_deadlines`, `no_reliable_date`, `project_not_in_group`; evidence (`observed_dates` with supporters, undated matches, members without match) persisted in `selection/groups/<label>.json`; member refs pseudonymous, ids only in `private/group_map.json` | audit trail | — |
+| C35 | Config: `deadline_scope` (default `group`), `groups: {label: {gitlab_id, due_dates}}`, `group:` on every project (validated; YAML dates normalised); explicit overrides only way to resolve a case; manifest `milestone_rules` records scope, rule text and overrides | methodological guard | **existing experiment configs need `groups:` or `deadline_scope: project`** |
+| C36 | `plan` = selection-only report (console + `derived/selection_groups.csv`, `derived/selection_snapshots.csv`); `run` prints a NOTE for unresolved groups and accounts them as `not_selected` | reporting | — |
+| C37 | `candidates --group <course group>` now resolves the deadline per practical group and prints group rows (id, members, status per milestone) before the member rows; returns `(group_rows, project_rows)` | pilot helper | output format changed |
+
+### 11.3 Validation
+* Tests written first against the intended API (red: 42/42 failed), then implemented; Python **207/207** (159 before; 48 new in `test_group_deadlines.py`, the old `Candidates` test rewritten, `deadline_scope: project` added to two existing test configs that exercise the project path). C# tests and the 49 experiments were not re-run: no C# change.
+* **Differential tests against the real baseline function** (`BaselineDifferential`, 4 tests): identical date where the baseline is well defined (inherited, subgroup member, several agreeing projects, other milestones ignored); baseline silently drops a group without dates (new: `no_reliable_date`); baseline silently picks the first of two conflicting dates (new: `conflicting_deadlines`); baseline fuzzy matching returns Prototype II's date for Prototype I (new: correct).
+* **Finding (T-S2, `BaselineKeywordListsCollapseMilestones`)**: with the keyword lists of `config.example.yml` the baseline returns the same date for M1 and M2 (listing order I,II → both M1's date; II,I → both M2's date); M3 is correct. Synthetic titles modelled on the example; real titles unseen.
+* Not validated: the real GitLab API (pagination headers on group endpoints, shared/archived projects), real course data, `plan` against real groups.
+
+### 11.4 Decisions for the author
+1. **Q-G1** conflicts: keep "report, resolve explicitly" or add a documented rule?
+2. Are `groups:` ids obtainable (`candidates --group <course group id>`) and is "group + direct subgroups" the real structure of the course in GitLab?
+3. Compare the earlier pipeline's M1/M2 selections with `plan` for the same groups (T-S2).
+4. Open items of §10.3 / §9.3 / §8.3 unchanged.
+
+### 11.5 Reproducibility record (Phase 2f)
+| Item | Value |
+|---|---|
+| Base | `2f95b2a` (Phase 2e) |
+| Phase 2f commit | `git log 2f95b2a..HEAD` on `claude/peaceful-allen-9ozqix` |
+| Tool | analyzer `1.3.0` (unchanged); pipeline = commit + `workflow_sha256` (workflow unchanged; `milestone_rules` in the manifest is new) |
+| Tests | Python 207/207; C# unchanged (203/203 at `2f95b2a`) |

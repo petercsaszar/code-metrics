@@ -13,7 +13,23 @@ selection_criteria: >
   Pilot: 6 projects covering WPF, Avalonia, Unity, Godot and MonoGame, chosen to include at least one project with
   compile errors and one with a missing milestone (to exercise the failure accounting).
 
-# Pseudonymous labels only (P01 ...). gitlab_id is kept in private/id_map.json and never exported with results.
+# How the milestone DEADLINE is resolved (restores the baseline's group-level rule, see docs/research/EXPERIMENT_PROTOCOL.md section 3a):
+#   group   (default): the deadline of a milestone is a property of the practical group. It is read from ALL member projects of the group
+#                      (the group's projects + the projects of its direct subgroups), so a project without its own milestone inherits it.
+#                      Disagreeing dates -> conflicting_deadlines, no dated matching milestone -> no_reliable_date: NO commit is selected and
+#                      nothing is guessed; the affected snapshots are accounted as not_selected. Resolve them only by an explicit due_dates entry below.
+#   project:           each project's own milestone only (the Phase 2c behaviour).
+deadline_scope: group
+
+# One entry per practical group. gitlab_id = the GitLab id of the practical group (the subgroup under the course group; `candidates --group <course group id>`
+# lists them). It is kept in private/group_map.json and never exported with results. due_dates (optional) = explicit deadlines for one group, recorded in the
+# manifest; the observed dates stay in the selection report. Use them for a reported conflict / missing date, e.g. from the course schedule.
+groups:
+  G01: {gitlab_id: 2001}
+  G02: {gitlab_id: 2002}                 # example of an explicit override:  {gitlab_id: 2002, due_dates: {M1: '2026-03-27'}}
+  G03: {gitlab_id: 2003}
+
+# Pseudonymous labels only (P01 ...). gitlab_id is kept in private/id_map.json and never exported with results. group = key of `groups`.
 projects:
   - {label: P01, gitlab_id: 1001, group: G01, framework: wpf}
   - {label: P02, gitlab_id: 1002, group: G01, framework: avalonia}
@@ -35,7 +51,7 @@ milestones:
     title_regex: '^\s*((Prototípus|Prototype)\s*(II|2)|Mérföldkő\s*(III|3)|(III|3)\.\s*Mérföldkő)\s*$'
   - key: M3
     title_regex: '^\s*(Kész termék|Végleges termék|Finished|Final product|Mérföldkő\s*(IV|4)|(IV|4)\.\s*Mérföldkő)\s*$'
-  # optional per milestone: due_date: 'YYYY-MM-DD'   (explicit override, recorded as a warning)
+  # optional per milestone: due_date: 'YYYY-MM-DD'   (explicit override for ALL groups, recorded as a warning; groups.<label>.due_dates wins over it)
 
 analyzer:
   # exactly one of dll / project (relative paths are resolved against the directory you run the command from, then made absolute)

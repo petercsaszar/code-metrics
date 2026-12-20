@@ -43,6 +43,8 @@ import threading
 from dataclasses import dataclass, field
 from typing import Callable, Optional, Protocol
 
+from bulk_analyzer.snapshot_selection import GROUP_DEADLINE_RULE
+
 SCHEMA = "1.1"          # 1.1: run.json gains `generation`; manifest gains `analysis_workflow`
 FINISHED_OK = ("complete", "partial")
 
@@ -87,7 +89,51 @@ def load_config(path: str) -> dict:
     labels = [p["label"] for p in cfg["projects"]]
     if len(labels) != len(set(labels)):
         raise SystemExit("project labels must be unique")
+    validate_deadline_config(cfg)
     return cfg
+
+
+def _iso_date(value, where: str) -> str:
+    """YAML turns an unquoted 2026-03-27 into a date object: normalise to the ISO string used everywhere else."""
+    text = str(value).strip()
+    try:
+        dt.date.fromisoformat(text)
+    except ValueError:
+        raise SystemExit(f"{where}: '{value}' is not a valid YYYY-MM-DD date") from None
+    return text
+
+
+def validate_deadline_config(cfg: dict) -> None:
+    """``deadline_scope``: group (default; the deadline is resolved per practical group, see snapshot_selection) or project (each project's own
+    milestone). Group scope needs ``groups: {G01: {gitlab_id: .., due_dates: {M1: 'YYYY-MM-DD'}}}`` and a ``group:`` label on every project."""
+    scope = cfg.get("deadline_scope") or "group"
+    if scope not in ("group", "project"):
+        raise SystemExit(f"deadline_scope must be 'group' or 'project', not '{scope}'")
+    cfg["deadline_scope"] = scope
+    keys = {m["key"] for m in cfg["milestones"]}
+    for spec in cfg["milestones"]:
+        if spec.get("due_date") is not None:
+            spec["due_date"] = _iso_date(spec["due_date"], f"milestones.{spec['key']}.due_date")
+    if scope == "project":
+        return
+    groups = cfg.get("groups") or {}
+    seen_ids: dict[str, str] = {}
+    for glabel, group in groups.items():
+        if not isinstance(group, dict) or group.get("gitlab_id") in (None, ""):
+            raise SystemExit(f"groups.{glabel} needs a gitlab_id")
+        gid = str(group["gitlab_id"])
+        if gid in seen_ids:
+            raise SystemExit(f"groups.{glabel} and groups.{seen_ids[gid]} have the same gitlab_id")
+        seen_ids[gid] = glabel
+        due_dates = group.get("due_dates") or {}
+        for key, value in list(due_dates.items()):
+            if key not in keys:
+                raise SystemExit(f"groups.{glabel}.due_dates: unknown milestone key '{key}' (configured: {sorted(keys)})")
+            due_dates[key] = _iso_date(value, f"groups.{glabel}.due_dates.{key}")
+    for project in cfg["projects"]:
+        if project.get("group") not in groups:
+            raise SystemExit(f"project {project['label']}: deadline_scope is 'group' but its group '{project.get('group')}' is not defined under "
+                             f"groups: (each group needs a gitlab_id; use deadline_scope: project to resolve each project on its own)")
 
 
 @dataclass
@@ -97,10 +143,13 @@ class Paths:
     @property
     def manifest(self): return os.path.join(self.root, "manifest.json")
     def selection(self, label): return os.path.join(self.root, "selection", f"{label}.json")
+    def group_selection(self, label): return os.path.join(self.root, "selection", "groups", f"{label}.json")
     def run_dir(self, label, ms): return os.path.join(self.root, "raw", label, ms)
     def run_json(self, label, ms): return os.path.join(self.run_dir(label, ms), "run.json")
     @property
     def id_map(self): return os.path.join(self.root, "private", "id_map.json")
+    @property
+    def group_map(self): return os.path.join(self.root, "private", "group_map.json")
     @property
     def derived(self): return os.path.join(self.root, "derived")
 
@@ -143,7 +192,10 @@ def build_manifest(cfg: dict, env: dict) -> dict:
                                            for p in cfg["projects"]],
                               "criteria": cfg.get("selection_criteria", "")},
         "milestone_rules": {"timezone": cfg["timezone"], "milestones": cfg["milestones"],
-                            "rule": "last commit on the default branch at or before the end of the milestone due date (local time zone)"},
+                            "rule": "last commit on the default branch at or before the end of the milestone due date (local time zone)",
+                            "deadline_scope": cfg.get("deadline_scope") or "group",
+                            "group_rule": GROUP_DEADLINE_RULE,
+                            "group_overrides": {g: dict(v["due_dates"]) for g, v in (cfg.get("groups") or {}).items() if v.get("due_dates")}},
         "analyzer_cli": cfg.get("analyzer", {}),
         "analysis_workflow": analysis_workflow(cfg),
     }
@@ -236,7 +288,10 @@ def _as_result(value) -> AnalyzeResult:
 
 
 class World(Protocol):
-    def select(self, project: dict, milestones: list[dict], timezone: str) -> list[dict]: ...
+    def select(self, project: dict, milestones: list[dict], timezone: str) -> list[dict]: ...            # deadline_scope: project
+    # deadline_scope: group - resolved once per practical group, persisted, then applied to every member project
+    def resolve_group(self, label: str, group_cfg: dict, pilot_refs: dict, milestones: list[dict], timezone: str) -> tuple[dict, dict]: ...
+    def select_in_group(self, project: dict, resolution: dict, milestones: list[dict], timezone: str) -> list[dict]: ...
     def checkout(self, project: dict, commit_sha: str) -> str: ...                      # returns repo path
     def analyze(self, repo_path: str, out_dir: str, cfg: dict) -> "AnalyzeResult | tuple[int, str]": ...
 
@@ -246,19 +301,60 @@ class World(Protocol):
 # --------------------------------------------------------------------------------------------------------------------
 
 def resolve_selection(paths: Paths, cfg: dict, world: World, projects: list[dict], refresh: bool = False) -> dict[str, list[dict]]:
-    """Resolved snapshots per project label; persisted so that a resumed experiment analyses exactly the same commits."""
+    """Resolved snapshots per project label; persisted so that a resumed experiment analyses exactly the same commits.
+
+    deadline_scope 'group' (default): the deadline of each milestone is first resolved ONCE PER GROUP (all member projects are sources, see
+    snapshot_selection.resolve_group_deadlines) and persisted under selection/groups/<label>.json; the member projects then get their commit
+    for that deadline. Conflicting or missing group dates are not guessed: the snapshots carry that status and no commit.
+    With ``refresh`` every configured project of an affected group is re-resolved, so one group never mixes old and new resolutions."""
     out: dict[str, list[dict]] = {}
     id_map = read_json(paths.id_map) if os.path.exists(paths.id_map) else {}
+    scope = cfg.get("deadline_scope") or "group"
+    resolutions: dict[str, dict] = {}
+    group_map = read_json(paths.group_map) if os.path.exists(paths.group_map) else {}
+    if scope == "group" and refresh:
+        affected = {p.get("group") for p in projects}
+        projects = [p for p in cfg["projects"] if p.get("group") in affected]
     for project in projects:
         label = project["label"]
         path = paths.selection(label)
         if os.path.exists(path) and not refresh:
             out[label] = read_json(path)
             continue
-        out[label] = world.select(project, cfg["milestones"], cfg["timezone"])
+        if scope == "group":
+            glabel = project["group"]
+            if glabel not in resolutions:
+                resolutions[glabel] = _group_resolution(paths, cfg, world, glabel, refresh, group_map)
+            out[label] = world.select_in_group(project, resolutions[glabel], cfg["milestones"], cfg["timezone"])
+        else:
+            out[label] = world.select(project, cfg["milestones"], cfg["timezone"])
         write_json_atomic(path, out[label])
         id_map[label] = project["gitlab_id"]
     write_json_atomic(paths.id_map, id_map)
+    if group_map:
+        write_json_atomic(paths.group_map, group_map)
+    return out
+
+
+def _group_resolution(paths: Paths, cfg: dict, world: World, glabel: str, refresh: bool, group_map: dict) -> dict:
+    path = paths.group_selection(glabel)
+    if os.path.exists(path) and not refresh:
+        return read_json(path)
+    group_cfg = cfg["groups"][glabel]
+    # every configured project of the group keeps its label as member ref (also with --only), so the persisted resolution is the same either way
+    pilot_refs = {p["gitlab_id"]: p["label"] for p in cfg["projects"] if p.get("group") == glabel}
+    resolution, member_ids = world.resolve_group(glabel, group_cfg, pilot_refs, cfg["milestones"], cfg["timezone"])
+    write_json_atomic(path, resolution)
+    group_map[glabel] = {"gitlab_id": group_cfg["gitlab_id"], "members": member_ids}      # private: GitLab ids
+    return resolution
+
+
+def read_group_resolutions(paths: Paths, cfg: dict) -> dict[str, dict]:
+    out = {}
+    for glabel in (cfg.get("groups") or {}):
+        path = paths.group_selection(glabel)
+        if os.path.exists(path):
+            out[glabel] = read_json(path)
     return out
 
 
@@ -423,24 +519,45 @@ class GitLabWorld:
         from bulk_analyzer.snapshot_selection import select_snapshots
         return [s.as_dict() for s in select_snapshots(self._get, project["gitlab_id"], milestones, timezone)]
 
-    def candidates(self, group_id: str | int, milestones: list[dict], timezone: str) -> list[dict]:
-        """Pilot helper: every non-archived project of a group (incl. subgroups) with its C# share and the milestone resolution status.
+    def resolve_group(self, label: str, group_cfg: dict, pilot_refs: dict, milestones: list[dict], timezone: str) -> tuple[dict, dict]:
+        """Deadline of every milestone for one practical group (all member projects are sources). Returns (shareable record, private ref->id map)."""
+        from bulk_analyzer.snapshot_selection import resolve_group_deadlines
+        res = resolve_group_deadlines(self._get, group_cfg["gitlab_id"], milestones, label=label, pilot_refs=pilot_refs,
+                                      overrides=group_cfg.get("due_dates"))
+        return res.as_dict(), res.member_ids
+
+    def select_in_group(self, project: dict, resolution: dict, milestones: list[dict], timezone: str) -> list[dict]:
+        from bulk_analyzer.snapshot_selection import select_group_member_snapshots
+        return [s.as_dict() for s in select_group_member_snapshots(self._get, project["gitlab_id"], project["label"], resolution, milestones, timezone)]
+
+    def candidates(self, group_id: str | int, milestones: list[dict], timezone: str) -> tuple[list[dict], list[dict]]:
+        """Pilot helper. ``group_id`` is the COURSE group: its direct subgroups are the practical groups (as in the baseline; without subgroups the
+        group itself is the practical group). For every practical group the deadline of each milestone is resolved (resolved / conflicting_deadlines /
+        no_reliable_date) and every member project is listed with its C# share and the status of its snapshots.
         Prints GitLab ids only (no names/paths) so the console output contains no student-identifying text."""
-        from bulk_analyzer.snapshot_selection import paginate, select_snapshots
-        rows = []
-        for project in paginate(self._get, f"/groups/{group_id}/projects", {"include_subgroups": "true", "archived": "false"}):
-            pid = project["id"]
-            try:
-                languages, _ = self._get(f"/projects/{pid}/languages", {})
-                snaps = select_snapshots(self._get, pid, milestones, timezone)
-                row = {"gitlab_id": pid, "default_branch": project.get("default_branch") or "-",
-                       "csharp_percent": round(float(languages.get("C#", 0.0)), 1)}
-                row.update({s.milestone_key: s.status for s in snaps})
-                row["distinct_commits"] = len({s.commit_sha for s in snaps if s.status == "selected"})
-            except Exception as exc:  # noqa: BLE001
-                row = {"gitlab_id": pid, "error": f"{type(exc).__name__}"}
-            rows.append(row)
-        return rows
+        from bulk_analyzer.snapshot_selection import paginate, resolve_group_deadlines, select_group_member_snapshots
+        subgroups = [g["id"] for g in paginate(self._get, f"/groups/{group_id}/subgroups")]
+        group_rows, project_rows = [], []
+        for gid in sorted(subgroups) or [group_id]:
+            res = resolve_group_deadlines(self._get, gid, milestones, label=str(gid))
+            row = {"group_gitlab_id": gid, "members": len(res.members)}
+            for key, record in res.milestones.items():
+                row[key] = record["status"]
+                row[f"{key}_due"] = record["due_date"]
+            group_rows.append(row)
+            shared = res.as_dict()
+            for ref, pid in sorted(res.member_ids.items(), key=lambda kv: kv[1]):
+                try:
+                    languages, _ = self._get(f"/projects/{pid}/languages", {})
+                    snaps = select_group_member_snapshots(self._get, pid, ref, shared, milestones, timezone)
+                    prow = {"gitlab_id": pid, "group_gitlab_id": gid, "default_branch": snaps[0].branch or "-",
+                            "csharp_percent": round(float(languages.get("C#", 0.0)), 1)}
+                    prow.update({sn.milestone_key: sn.status for sn in snaps})
+                    prow["distinct_commits"] = len({sn.commit_sha for sn in snaps if sn.status == "selected"})
+                except Exception as exc:  # noqa: BLE001
+                    prow = {"gitlab_id": pid, "group_gitlab_id": gid, "error": f"{type(exc).__name__}"}
+                project_rows.append(prow)
+        return group_rows, project_rows
 
     def _git_env(self) -> dict:
         import base64
@@ -690,6 +807,98 @@ def _select_projects(cfg: dict, only: str | None) -> list[dict]:
     return [p for p in cfg["projects"] if p["label"] in wanted]
 
 
+UNRESOLVED_GROUP_STATUSES = ("conflicting_deadlines", "no_reliable_date")
+
+
+def unresolved_group_cells(groups: dict[str, dict]) -> list[tuple[str, str, str]]:
+    """(group, milestone, status) for every group x milestone whose deadline could not be resolved."""
+    return [(g, key, rec["status"]) for g, res in sorted(groups.items()) for key, rec in res["milestones"].items()
+            if rec["status"] in UNRESOLVED_GROUP_STATUSES]
+
+
+def _dates_text(observed: dict) -> str:
+    return " | ".join(f"{d} <- {', '.join(refs)}" for d, refs in observed.items())
+
+
+def build_selection_report(cfg: dict, projects: list[dict], selection: dict[str, list[dict]], groups: dict[str, dict]) -> dict:
+    """The selection-only report: console lines plus CSV rows. Pseudonymous labels / member refs only (no GitLab ids, names or paths)."""
+    lines: list[str] = []
+    group_rows: list[dict] = []
+    scope = cfg.get("deadline_scope") or "group"
+    shown = sorted({p.get("group") for p in projects if p.get("group")}) if scope == "group" else []
+    cells = unresolved_group_cells({g: groups[g] for g in shown if g in groups})
+    if scope == "group":
+        lines.append(f"== group deadlines (deadline_scope: group; {len(shown)} group(s)) ==")
+        for glabel in shown:
+            res = groups.get(glabel)
+            if res is None:
+                lines.append(f"{glabel}: no persisted resolution")
+                continue
+            for key, rec in res["milestones"].items():
+                status = rec["status"]
+                if status == "resolved":
+                    if rec["origin"] == "group_consensus":
+                        with_date = res["member_count"] - len(rec["members_without_match"]) - len(rec["undated_matches"])
+                        detail = f"due {rec['due_date']} [group_consensus]  {with_date} of {res['member_count']} members have a dated matching milestone"
+                    else:
+                        detail = f"due {rec['due_date']} [{rec['origin']}]  observed: {_dates_text(rec['observed_dates']) or 'none'}"
+                    lines.append(f"{glabel} {key}: RESOLVED  {detail}")
+                elif status == "conflicting_deadlines":
+                    lines.append(f"{glabel} {key}: CONFLICTING_DEADLINES  {_dates_text(rec['observed_dates'])}  -> no commit is selected for this group")
+                else:
+                    extra = f"; {len(rec['undated_matches'])} matching milestone(s) without a due date ({', '.join(rec['undated_matches'])})" if rec["undated_matches"] else ""
+                    lines.append(f"{glabel} {key}: NO_RELIABLE_DATE  0 of {res['member_count']} members have a dated matching milestone{extra}  -> no commit is selected for this group")
+                for w in rec["warnings"]:
+                    lines.append(f"    warning: {w}")
+                group_rows.append({"group": glabel, "milestone": key, "status": status, "due_date": rec["due_date"] or "", "origin": rec["origin"] or "",
+                                   "member_count": res["member_count"],
+                                   "observed_dates": _dates_text(rec["observed_dates"]),
+                                   "undated_matches": ",".join(rec["undated_matches"]),
+                                   "members_without_match": ",".join(rec["members_without_match"]),
+                                   "warnings": "; ".join(rec["warnings"])})
+        lines.append("")
+
+    snapshot_rows: list[dict] = []
+    lines.append("== snapshots ==")
+    selected = total = 0
+    for p in projects:
+        for sn in selection[p["label"]]:
+            total += 1
+            selected += sn["status"] == "selected"
+            warn = "; ".join(sn.get("warnings", []))
+            lines.append(f"{p['label']} {sn['milestone_key']}: {sn['status']:<22} {sn.get('milestone_title') or '-':<20} "
+                         f"due {sn.get('due_date') or '-'}  commit {(sn.get('commit_sha') or '-')[:10]}  {warn}")
+            snapshot_rows.append({"project": p["label"], "milestone": sn["milestone_key"], "group": sn.get("group") or p.get("group") or "",
+                                  "status": sn["status"], "due_date": sn.get("due_date") or "", "deadline_origin": sn.get("deadline_origin") or "",
+                                  "cutoff_utc": sn.get("cutoff_utc") or "", "branch": sn.get("branch") or "",
+                                  "commit": sn.get("commit_sha") or "", "committed_date": sn.get("committed_date") or "", "warnings": warn})
+    lines.append("")
+    if scope == "group":
+        counts = {st: sum(1 for c in cells if c[2] == st) for st in UNRESOLVED_GROUP_STATUSES}
+        n_cells = sum(len(groups[g]["milestones"]) for g in shown if g in groups)
+        lines.append(f"selection summary: groups {len(shown)} - unresolved group deadlines: {len(cells)} of {n_cells} "
+                     f"(conflicting {counts['conflicting_deadlines']}, no reliable date {counts['no_reliable_date']}) - snapshots selected: {selected} of {total}")
+        if cells:
+            lines.append("SELECTION INCOMPLETE: the unresolved group deadlines are NOT guessed; the affected snapshots are recorded as not_selected.")
+            lines.append("  To resolve one, set the deadline explicitly in the experiment config (groups.<label>.due_dates.<milestone>: 'YYYY-MM-DD', e.g. from the "
+                         "course schedule); the observed dates above are kept as evidence. Re-plan under a new experiment_id (the config hash is part of the manifest).")
+    else:
+        lines.append(f"selection summary: deadline_scope project - snapshots selected: {selected} of {total}")
+    return {"lines": lines, "group_rows": group_rows, "snapshot_rows": snapshot_rows, "unresolved": cells}
+
+
+def write_selection_csvs(paths: Paths, report: dict) -> None:
+    import csv
+    os.makedirs(paths.derived, exist_ok=True)
+    for name, rows in (("selection_groups.csv", report["group_rows"]), ("selection_snapshots.csv", report["snapshot_rows"])):
+        if not rows:
+            continue
+        with open(os.path.join(paths.derived, name), "w", newline="", encoding="utf-8") as fh:
+            w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
+            w.writeheader()
+            w.writerows(rows)
+
+
 def main(argv: list[str] | None = None, world_factory: Callable[[dict, str], World] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("command", choices=["preflight", "candidates", "plan", "run", "report"])
@@ -741,7 +950,12 @@ def main(argv: list[str] | None = None, world_factory: Callable[[dict, str], Wor
         if not args.group:
             raise SystemExit("candidates needs --group <gitlab group id>")
         world = (world_factory or (lambda c, r: GitLabWorld(c, r)))(cfg, repo_root)
-        for row in world.candidates(args.group, cfg["milestones"], cfg["timezone"]):
+        group_rows, project_rows = world.candidates(args.group, cfg["milestones"], cfg["timezone"])
+        print("# practical groups: deadline resolution (resolved / conflicting_deadlines / no_reliable_date)")
+        for row in group_rows:
+            print("  ".join(f"{k}={v}" for k, v in row.items()))
+        print("# member projects: C# share and snapshot status under that group deadline")
+        for row in project_rows:
             print("  ".join(f"{k}={v}" for k, v in row.items()))
         return 0
 
@@ -768,11 +982,17 @@ def main(argv: list[str] | None = None, world_factory: Callable[[dict, str], Wor
     selection = resolve_selection(paths, cfg, world, projects, args.refresh_selection)
 
     if args.command == "plan":
-        for p in projects:
-            for s in selection[p["label"]]:
-                print(f"{p['label']} {s['milestone_key']}: {s['status']:<20} {s.get('milestone_title') or '-':<28} "
-                      f"due {s.get('due_date') or '-'}  commit {(s.get('commit_sha') or '-')[:10]}  {'; '.join(s.get('warnings', []))}")
+        # selection-only: nothing is cloned or analysed; the persisted selection is what `run` will use
+        report = build_selection_report(cfg, projects, selection, read_group_resolutions(paths, cfg))
+        print("\n".join(report["lines"]))
+        write_selection_csvs(paths, report)
         return 0
+
+    if (cfg.get("deadline_scope") or "group") == "group":
+        cells = unresolved_group_cells({g: r for g, r in read_group_resolutions(paths, cfg).items() if g in {p.get("group") for p in projects}})
+        if cells:
+            print(f"NOTE: {len(cells)} group deadline(s) are unresolved ({', '.join(f'{g} {k}: {st}' for g, k, st in cells)}); the affected snapshots are "
+                  f"recorded as not_selected (run `plan` for the observed dates)")
 
     def work(project):
         return run_project(paths, cfg, world, project, selection[project["label"]], args.retry_failed)

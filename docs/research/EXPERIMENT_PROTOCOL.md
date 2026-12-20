@@ -27,7 +27,7 @@ Status: **pilot prepared, NOT run** (the sandbox cannot reach the course GitLab)
 git fetch origin claude/peaceful-allen-9ozqix && git checkout claude/peaceful-allen-9ozqix && git rev-parse HEAD
 ```
 ```bash
-# 1. build + verify the instrument (expect: 203 C# tests, 159 Python tests, all passing; the Python integration tests need the Release build)
+# 1. build + verify the instrument (expect: 203 C# tests, 207 Python tests, all passing; the Python integration tests need the Release build)
 dotnet build CodeMetricsAnalyzer/CodeMetricsAnalyzer.sln -c Release
 dotnet test  CodeMetricsAnalyzer/CodeMetricsAnalyzer.sln
 pip install -r bulk_analyzer/requirements.txt tzdata
@@ -36,7 +36,8 @@ python -m unittest discover -s bulk_analyzer/tests -t .
 ```bash
 # 2. configuration (gitignored; edit it). Use a NEW experiment_id for every rerun (the manifest refuses a changed workflow under an existing id).
 cp bulk_analyzer/experiment.example.yml experiment.yml     # set experiment_id (e.g. pilot-2026-12-r2), gitlab.url, projects, analyzer.dll,
-                                                            # analyzer.msbuild_path (.NET 8 SDK dir) and the unity: block (editor_path_template, fallback: none)
+                                                            # analyzer.msbuild_path (.NET 8 SDK dir), the unity: block (editor_path_template, fallback: none) and,
+                                                            # NEW: `groups:` (GitLab id of each practical group) + a `group:` label on every project (section 3a)
 export GITLAB_TOKEN='...'                                   # PowerShell: $env:GITLAB_TOKEN = '...'  (read once, then removed from the process environment)
 ```
 ```bash
@@ -44,11 +45,14 @@ export GITLAB_TOKEN='...'                                   # PowerShell: $env:G
 python -m bulk_analyzer.batch_runner preflight --config experiment.yml
 ```
 ```bash
-# 3. choose projects: which projects of the group resolve all three milestones? (prints ids, C# share, milestone status — no names)
-python -m bulk_analyzer.batch_runner candidates --config experiment.yml --group <GROUP_ID>
+# 3. choose projects. <COURSE_GROUP_ID> = the course group whose direct subgroups are the practical groups (no subgroups: the group itself).
+#    Prints, per practical group, its GitLab id and the deadline resolution of every milestone (resolved / conflicting_deadlines / no_reliable_date),
+#    then every member project with its C# share and snapshot status. Ids only - no names. Put the group ids into `groups:` of experiment.yml.
+python -m bulk_analyzer.batch_runner candidates --config experiment.yml --group <COURSE_GROUP_ID>
 ```
 ```bash
-# 4. dry run: resolves milestones + commits, writes manifest + selection, clones/builds NOTHING. READ THIS OUTPUT before step 5.
+# 4. SELECTION-ONLY REPORT: resolves the group deadlines and the commits, writes manifest + selection + derived/selection_{groups,snapshots}.csv,
+#    clones/builds/analyses NOTHING. READ THIS OUTPUT (section 3a) before step 5.
 python -m bulk_analyzer.batch_runner plan --config experiment.yml
 ```
 ```bash
@@ -61,6 +65,33 @@ python -m bulk_analyzer.batch_runner run --config experiment.yml --workers 1
 python -m bulk_analyzer.batch_runner report --config experiment.yml
 python -m bulk_analyzer.offline_calibration --runs results/<experiment_id>/raw --out results/<experiment_id>/derived/calibration --skip-reused
 ```
+
+## 3a. Group-level deadlines and the selection-only report (since 2026-12-20)
+The deadline of a milestone is a property of the **practical group**, not of one project (restores the baseline `get_subgroup_milestone_date` /
+`get_milestone_commits` of `f1de9ce`, which resolved one date per group and applied it to every member; a project without its own milestone
+inherited it). `deadline_scope: group` (default) does the same, with these differences:
+
+| Situation in a practical group | Baseline (`milestone_commit_finder.py`) | `deadline_scope: group` |
+|---|---|---|
+| members agree on the date (some members have no milestone) | that date for all members | same; each snapshot records `deadline_origin` = `own_milestone` / `inherited_from_group` |
+| members disagree | the best-scoring project's date, first one on ties — **silently** | `conflicting_deadlines`: all observed dates and who has them are reported; **no commit is selected** |
+| no member has a dated matching milestone | group skipped, one console line | `no_reliable_date`: reported; **no commit is selected** |
+| title matching | fuzzy `partial_ratio > 70` (scores "Prototype I" = 100 against "Prototype II") | anchored regular expressions (`milestones[].title_regex`) |
+| cut-off | commits `until` 00:00 of the due date (deadline day excluded) | end of the due day (23:59:59) in `timezone`, converted to UTC; default branch pinned |
+| members | group's projects + projects of its direct subgroups | same (explicit `include_subgroups=false`; deeper subgroups ignored; all pages read) |
+
+Reliability warnings (reported, nothing is changed): a date resting on a **single** member project; consecutive milestone dates that do not increase.
+A configured project that is not a member of its configured group is `project_not_in_group` (it never receives that group's date).
+
+`plan` prints, per group and milestone, `RESOLVED` / `CONFLICTING_DEADLINES` / `NO_RELIABLE_DATE` with the supporters of every date, then every
+project snapshot, then a summary line (`unresolved group deadlines: n of m`). It also writes `derived/selection_groups.csv` and
+`derived/selection_snapshots.csv` (pseudonymous labels and member refs only; GitLab ids stay in `private/`). `run` records unresolved snapshots as
+`not_selected` with the status as reason, so the accounting is complete.
+
+**Resolving a reported conflict or missing date is your decision, never the runner's**: add the deadline explicitly to the config
+(`groups.<label>.due_dates.<milestone>: 'YYYY-MM-DD'`, e.g. from the course schedule). It is recorded in the manifest and the observed dates stay in the
+report. Because the config hash is part of the manifest, re-plan under a **new `experiment_id`** (or delete `results/<id>/` while no run exists yet).
+No majority/earliest/latest rule is implemented on purpose (open question Q-G1 in `RESEARCH_DECISIONS.md`).
 
 ## 3b. Continuing the pilot without mixing pipeline versions (since 2026-12-20)
 Every `run.json` now records the pipeline identity (commit, dirty flag, workflow hash). Results may be pooled only if these are identical, and `run` enforces it. **Every new commit — also documentation-only — is a new pipeline version**, so the experiment you started with an earlier commit cannot be continued; this is intended.
@@ -113,4 +144,4 @@ Same commands with the full project list and a **new `experiment_id`** (the mani
 * Editor-generated solutions contain Unity's own assemblies (`Assembly-CSharp`, `Assembly-CSharp-Editor`, asmdef projects, possibly package projects): which of them count as "student code" is **not** filtered here (same as the manual P01/M3 run: 5 projects); compare per-project summaries in `run.json.metrics_summary` before pooling.
 * Not covered at all: Godot/MonoGame specifics beyond the generic `.sln` path, LFS-stored assets (git-lfs would need its own credential handling — none is provided to child processes).
 * Version-controlled `*.sln/*.csproj` in the Unity project root are kept (as in the validated manual run). If the Editor leaves a committed solution untouched it is still analysed, with a warning in `generation.unity.warnings` / `accounting.csv`; check those rows against the editor-generated expectation before pooling.* **Patch substitution** (T-U1): a substituted Editor patch can change the generated projects (defines, references) and therefore possibly measured values; filter/report `unity_version_substituted` and run pooled analyses with and without those snapshots. The Editor may also upgrade `ProjectSettings/ProjectVersion.txt` and, in principle, rewrite `.cs` files in the **local** copy (student repositories are never modified; pushing from the clones is disabled); this is recorded in `generation.working_copy` and flagged for `.cs` files.
-
+* **Group-level deadlines** (2026-12-20): validated only against a fake GitLab and against the baseline code run on the same fake data (`test_group_deadlines.py`); the real GitLab HTTP layer (pagination headers of the groups endpoints, `include_subgroups=false`, archived and shared projects, the `until` semantics) is first exercised by the pilot `candidates`/`plan`. Parent-group milestones (GitLab group milestones) are **not** read — as in the baseline — so a course that defines its deadlines only at group level will show `no_reliable_date`. Archived projects of a group are members (as in the baseline). `plan` writes the manifest: iterating on the config means a new experiment id.

@@ -12,6 +12,15 @@ Differences from the legacy ``milestone_commit_finder.py`` (which is left untouc
   * the commit is searched on the project's default branch, explicitly (``ref_name``), and the branch is recorded;
   * all list endpoints are paginated;
   * every decision (title, due date, UTC cut-off, commit, commit date, warnings) is returned for the audit trail.
+
+Group-level deadlines (restores the baseline ``get_subgroup_milestone_date`` / ``get_milestone_commits`` semantics of f1de9ce):
+the course has ~12 practical groups; the deadline of a milestone is a property of the GROUP, not of one project. The baseline read it from
+all member projects (the group's projects + the projects of its direct subgroups, nothing deeper), let a project without its own milestone
+inherit it, silently let the best fuzzy-scoring project win when dates disagreed, and silently skipped groups without any date.
+Here the inheritance is kept, but a disagreement is reported as ``conflicting_deadlines`` and a group without a dated matching milestone as
+``no_reliable_date``: in both cases NO commit is selected and nothing is guessed. Only an explicit override in the experiment config
+resolves them (recorded, with the observed dates kept as evidence). Cut-off (end of the due day in the configured zone), default-branch
+pinning and persistence are shared with the project-level path.
 """
 
 from __future__ import annotations
@@ -21,6 +30,13 @@ import re
 from dataclasses import dataclass, field, asdict
 from typing import Callable
 from zoneinfo import ZoneInfo
+
+GROUP_DEADLINE_RULE = (
+    "The deadline of a milestone is read from ALL member projects of the practical group (the group's projects plus the projects of its direct "
+    "subgroups) whose milestone title matches the configured regular expression and has a due date. One distinct date: that date is the deadline "
+    "of every member (a project without its own milestone inherits it). Several distinct dates: conflicting_deadlines, NO commit is selected. "
+    "No dated matching milestone: no_reliable_date, NO commit is selected. Explicit due_date overrides in the experiment configuration are the "
+    "only way to resolve a conflict or a missing date; they are recorded together with the observed dates.")
 
 # get(path, params) -> (json_payload, response_headers). Injected: real implementation wraps requests + token.
 HttpGet = Callable[[str, dict], tuple]
@@ -52,6 +68,7 @@ def deadline_cutoff_utc(due_date: str, tz_name: str) -> dt.datetime:
 class Snapshot:
     milestone_key: str
     status: str = "pending"           # selected | missing_milestone | ambiguous_milestone | no_due_date | no_commit
+                                      # group scope only: conflicting_deadlines | no_reliable_date | project_not_in_group
     milestone_title: str | None = None
     due_date: str | None = None
     cutoff_utc: str | None = None
@@ -60,6 +77,10 @@ class Snapshot:
     committed_date: str | None = None
     warnings: list[str] = field(default_factory=list)
     candidates: list[str] = field(default_factory=list)   # titles that matched (for ambiguity reports)
+    deadline_scope: str = "project"   # project | group
+    group: str | None = None          # group label (group scope)
+    deadline_origin: str | None = None   # own_milestone | inherited_from_group | override (group scope)
+    group_dates: list[str] = field(default_factory=list)  # distinct dates observed in the group when they conflict
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -101,31 +122,40 @@ def select_snapshots(get: HttpGet, project_id: int | str, milestones: list[dict]
             snap.milestone_title = matches[0].get("title") if matches else None
             snap.warnings.append("due_date taken from the experiment configuration override")
 
-        snap.due_date = due
-        cutoff = deadline_cutoff_utc(due, timezone)
-        snap.cutoff_utc = cutoff.strftime("%Y-%m-%dT%H:%M:%SZ")
-
-        if not branch:
-            snap.status = "no_commit"
-            snap.warnings.append("project has no default branch (empty repository)")
-            results.append(snap)
-            continue
-
-        commits, _ = get(f"/projects/{project_id}/repository/commits",
-                         {"ref_name": branch, "until": snap.cutoff_utc, "per_page": 1})
-        if not isinstance(commits, list) or not commits:
-            snap.status = "no_commit"
-            snap.warnings.append("no commit on the default branch at or before the deadline")
-            results.append(snap)
-            continue
-
-        commit = commits[0]
-        snap.status = "selected"
-        snap.commit_sha = commit["id"]
-        snap.committed_date = commit.get("committed_date")
+        _attach_commit(get, project_id, snap, branch, due, timezone)
         results.append(snap)
 
-    # duplicate detection across milestones of one project: no development between two deadlines (or a force-push)
+    _flag_duplicate_commits(results)
+    return results
+
+
+def _attach_commit(get: HttpGet, project_id: int | str, snap: Snapshot, branch: str | None, due: str, timezone: str) -> None:
+    """Shared by the project-level and the group-level path: cut-off = end of the due day in the configured zone, commit searched on the
+    default branch only. Sets ``status`` to selected / no_commit."""
+    snap.due_date = due
+    cutoff = deadline_cutoff_utc(due, timezone)
+    snap.cutoff_utc = cutoff.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    if not branch:
+        snap.status = "no_commit"
+        snap.warnings.append("project has no default branch (empty repository)")
+        return
+
+    commits, _ = get(f"/projects/{project_id}/repository/commits",
+                     {"ref_name": branch, "until": snap.cutoff_utc, "per_page": 1})
+    if not isinstance(commits, list) or not commits:
+        snap.status = "no_commit"
+        snap.warnings.append("no commit on the default branch at or before the deadline")
+        return
+
+    commit = commits[0]
+    snap.status = "selected"
+    snap.commit_sha = commit["id"]
+    snap.committed_date = commit.get("committed_date")
+
+
+def _flag_duplicate_commits(results: list[Snapshot]) -> None:
+    """Duplicate detection across milestones of one project: no development between two deadlines (or a force-push)."""
     seen: dict[str, str] = {}
     for snap in results:
         if snap.status == "selected":
@@ -133,4 +163,170 @@ def select_snapshots(get: HttpGet, project_id: int | str, milestones: list[dict]
                 snap.warnings.append(f"same commit as milestone {seen[snap.commit_sha]} (no commits between the deadlines)")
             else:
                 seen[snap.commit_sha] = snap.milestone_key
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# group-level deadline resolution
+# --------------------------------------------------------------------------------------------------------------------
+
+def list_group_projects(get: HttpGet, group_id: int | str) -> list[dict]:
+    """Members of a practical group with the baseline's depth rule (``get_projects`` of f1de9ce): the group's own projects plus the
+    projects of its DIRECT subgroups; deeper subgroups are ignored. Unique, sorted by project id, every page read. ``include_subgroups`` is
+    passed explicitly so the depth rule does not depend on a GitLab default."""
+    found: dict[int, dict] = {}
+    for project in paginate(get, f"/groups/{group_id}/projects", {"include_subgroups": "false"}):
+        found[project["id"]] = project
+    for sub in paginate(get, f"/groups/{group_id}/subgroups"):
+        for project in paginate(get, f"/groups/{sub['id']}/projects", {"include_subgroups": "false"}):
+            found.setdefault(project["id"], project)
+    return [found[k] for k in sorted(found)]
+
+
+def _valid_date(value) -> bool:
+    try:
+        dt.date.fromisoformat(str(value or "").strip())
+        return True
+    except ValueError:
+        return False
+
+
+@dataclass
+class GroupResolution:
+    label: str
+    members: list[str]                       # member refs: the experiment's project labels, otherwise member-01, member-02 ... (by project id)
+    milestones: dict[str, dict]              # milestone key -> resolution record (see resolve_group_deadlines)
+    member_ids: dict[str, int] = field(default_factory=dict)   # PRIVATE: ref -> GitLab project id (never exported with results)
+
+    def as_dict(self) -> dict:
+        """The shareable record: pseudonymous refs only, no GitLab ids."""
+        return {"group": self.label, "member_count": len(self.members), "members": list(self.members),
+                "milestones": self.milestones, "rule": GROUP_DEADLINE_RULE}
+
+
+def resolve_group_deadlines(get: HttpGet, group_id: int | str, milestones: list[dict], *, label: str,
+                            pilot_refs: dict[int, str] | None = None, overrides: dict[str, str] | None = None) -> GroupResolution:
+    """
+    Deadline of every configured milestone for one practical group.
+
+    Sources: every member project (see ``list_group_projects``), every milestone of it whose title matches ``title_regex`` (anchored regular
+    expressions, not fuzzy scores). Per milestone key the record holds
+      status          resolved | conflicting_deadlines | no_reliable_date
+      due_date        the deadline (only when resolved)
+      origin          group_consensus | override_group | override_milestone_config
+      observed_dates  {date: [refs]}      every distinct due date found in the group and who has it
+      undated_matches [refs]              members with a matching milestone that has no (valid) due date
+      members_without_match [refs]
+      titles, warnings
+    ``overrides`` ({"M1": "YYYY-MM-DD"}, from the experiment config) wins over everything and is the only way to resolve a conflict or a
+    missing date; the observed evidence is kept. A ``due_date`` in the milestone spec is a configuration-wide override of lower precedence.
+    """
+    pilot_refs = pilot_refs or {}
+    overrides = overrides or {}
+    members = list_group_projects(get, group_id)
+    refs: dict[str, int] = {}
+    anonymous = 0
+    for project in members:                                   # sorted by id -> deterministic member-NN numbering
+        if project["id"] in pilot_refs:
+            refs[pilot_refs[project["id"]]] = project["id"]
+        else:
+            anonymous += 1
+            refs[f"member-{anonymous:02d}"] = project["id"]
+    ordered = sorted(refs)
+
+    titles_of: dict[str, list[dict]] = {}
+    for ref in ordered:
+        titles_of[ref] = paginate(get, f"/projects/{refs[ref]}/milestones")
+
+    records: dict[str, dict] = {}
+    for spec in milestones:
+        key = spec["key"]
+        observed: dict[str, list[str]] = {}
+        undated: list[str] = []
+        without: list[str] = []
+        titles: set[str] = set()
+        for ref in ordered:
+            matches = [m for m in titles_of[ref] if re.search(spec["title_regex"], m.get("title", "") or "", re.IGNORECASE)]
+            if not matches:
+                without.append(ref)
+                continue
+            titles.update(m.get("title", "") for m in matches)
+            dated = {str(m["due_date"]).strip() for m in matches if _valid_date(m.get("due_date"))}
+            if not dated:
+                undated.append(ref)
+            for date in dated:
+                observed.setdefault(date, []).append(ref)
+        record = {"milestone_key": key, "status": "no_reliable_date", "due_date": None, "origin": None,
+                  "observed_dates": {d: sorted(r) for d, r in sorted(observed.items())},
+                  "undated_matches": undated, "members_without_match": without, "titles": sorted(titles), "warnings": []}
+
+        override, origin = overrides.get(key), "override_group"
+        if override is None and spec.get("due_date") is not None:
+            override, origin = spec["due_date"], "override_milestone_config"
+        if override is not None:
+            record.update(status="resolved", due_date=str(override), origin=origin)
+            if observed and (len(observed) > 1 or str(override) not in observed):
+                seen = "; ".join(f"{d} ({', '.join(r)})" for d, r in record["observed_dates"].items())
+                record["warnings"].append(f"explicit due date override {override} replaces the dates observed in the group: {seen}")
+            elif not observed:
+                record["warnings"].append(f"explicit due date override {override}: no dated matching milestone exists in the group")
+        elif len(observed) == 1:
+            (date, supporters), = record["observed_dates"].items()
+            record.update(status="resolved", due_date=date, origin="group_consensus")
+            if len(supporters) == 1 and len(ordered) > 1:
+                record["warnings"].append(f"deadline rests on a single member project ({len(supporters)} of {len(ordered)} members have a dated matching milestone)")
+        elif len(observed) > 1:
+            record["status"] = "conflicting_deadlines"
+        records[key] = record
+
+    previous: tuple[str, str] | None = None            # deadlines of consecutive milestones must increase (reported, never corrected)
+    for spec in milestones:
+        record = records[spec["key"]]
+        if record["status"] != "resolved":
+            continue
+        if previous and record["due_date"] <= previous[1]:
+            record["warnings"].append(f"due date {record['due_date']} is not after {previous[0]} ({previous[1]})")
+        previous = (spec["key"], record["due_date"])
+    return GroupResolution(label=label, members=ordered, milestones=records, member_ids=dict(refs))
+
+
+def select_group_member_snapshots(get: HttpGet, project_id: int | str, project_ref: str, resolution: dict, milestones: list[dict],
+                                  timezone: str) -> list[Snapshot]:
+    """One Snapshot per configured milestone for a member of a resolved group. ``resolution`` is the persisted ``GroupResolution.as_dict()``.
+    Unresolved group milestones yield a snapshot with the group's status and NO commit; a project that is not a member of the group it is
+    configured for never receives that group's deadline (``project_not_in_group``)."""
+    project, _ = get(f"/projects/{project_id}", {})
+    branch = project.get("default_branch")
+    members = set(resolution["members"])
+    results: list[Snapshot] = []
+    for spec in milestones:
+        key = spec["key"]
+        record = resolution["milestones"][key]
+        snap = Snapshot(milestone_key=key, branch=branch, deadline_scope="group", group=resolution["group"])
+        if project_ref not in members:
+            snap.status = "project_not_in_group"
+            snap.warnings.append("the project is not among the members of its configured group (same group, or its direct subgroups): "
+                                 "no deadline was taken from that group")
+            results.append(snap)
+            continue
+        if record["status"] != "resolved":
+            snap.status = record["status"]
+            snap.group_dates = sorted(record["observed_dates"])
+            snap.warnings.append("conflicting due dates in the group: " + "; ".join(f"{d} ({', '.join(r)})" for d, r in record["observed_dates"].items())
+                                 if record["status"] == "conflicting_deadlines"
+                                 else "no member project of the group has a dated milestone matching this key")
+            results.append(snap)
+            continue
+
+        own = any(project_ref in refs for refs in record["observed_dates"].values())
+        if record["origin"] in ("override_group", "override_milestone_config"):
+            snap.deadline_origin = "override"
+            snap.warnings.append(f"due_date taken from the experiment configuration override ({record['origin']})")
+        else:
+            snap.deadline_origin = "own_milestone" if own else "inherited_from_group"
+        snap.milestone_title = record["titles"][0] if record["titles"] else None
+        snap.warnings.extend(record["warnings"])
+        _attach_commit(get, project_id, snap, branch, record["due_date"], timezone)
+        results.append(snap)
+
+    _flag_duplicate_commits(results)
     return results

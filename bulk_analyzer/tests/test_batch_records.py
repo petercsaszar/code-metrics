@@ -200,7 +200,7 @@ class PipelineConsistency(unittest.TestCase):
         open(self.dll, "w").close()
         self.config = os.path.join(self.tmp, "experiment.json")
         with open(self.config, "w", encoding="utf-8") as fh:
-            json.dump({"experiment_id": "e1", "output_root": os.path.join(self.tmp, "results"), "timezone": "UTC",
+            json.dump({"experiment_id": "e1", "output_root": os.path.join(self.tmp, "results"), "timezone": "UTC", "deadline_scope": "project",
                        "milestones": [{"key": "M1", "title_regex": "a"}], "projects": [{"label": "P01", "gitlab_id": 1, "framework": "wpf"}],
                        "analyzer": {"dll": self.dll}}, fh)
         self.snap = [{"milestone_key": "M1", "status": "selected", "commit_sha": "abc", "warnings": []}]
