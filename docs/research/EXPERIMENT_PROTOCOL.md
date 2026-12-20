@@ -91,7 +91,7 @@ project snapshot, then a summary line (`unresolved group deadlines: n of m`). It
 **Resolving a reported conflict or missing date is your decision, never the runner's**: add the deadline explicitly to the config
 (`groups.<label>.due_dates.<milestone>: 'YYYY-MM-DD'`, e.g. from the course schedule). It is recorded in the manifest and the observed dates stay in the
 report. Because the config hash is part of the manifest, re-plan under a **new `experiment_id`** (or delete `results/<id>/` while no run exists yet).
-No majority/earliest/latest rule is implemented on purpose (open question Q-G1 in `RESEARCH_DECISIONS.md`).
+No majority/earliest/latest rule is implemented, by author decision (Q-G1 closed, D-36 in `RESEARCH_DECISIONS.md`).
 
 ## 3b. Continuing the pilot without mixing pipeline versions (since 2026-12-20)
 Every `run.json` now records the pipeline identity (commit, dirty flag, workflow hash). Results may be pooled only if these are identical, and `run` enforces it. **Every new commit — also documentation-only — is a new pipeline version**, so the experiment you started with an earlier commit cannot be continued; this is intended.

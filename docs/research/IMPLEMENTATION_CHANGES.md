@@ -244,7 +244,7 @@ Input: the author's instruction to restore the baseline group-level resolution (
 * Not validated: the real GitLab API (pagination headers on group endpoints, shared/archived projects), real course data, `plan` against real groups.
 
 ### 11.4 Decisions for the author
-1. **Q-G1** conflicts: keep "report, resolve explicitly" or add a documented rule?
+1. **Q-G1** (closed by the author, 2026-12-20): conflicts stay "report, resolve explicitly"; no automatic rule.
 2. Are `groups:` ids obtainable (`candidates --group <course group id>`) and is "group + direct subgroups" the real structure of the course in GitLab?
 3. Compare the earlier pipeline's M1/M2 selections with `plan` for the same groups (T-S2).
 4. Open items of §10.3 / §9.3 / §8.3 unchanged.
