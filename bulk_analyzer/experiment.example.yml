@@ -58,6 +58,13 @@ unity:
   # synthetic = fall back to the legacy pure-Python solution generator; the snapshot is then recorded as degraded
   #             (generation.strategy = unity_synthetic_fallback). It produced hundreds of compilation errors on the pilot project.
   fallback: none
+  # Editor version selection (independent of `fallback`; a missing Editor NEVER triggers synthetic generation):
+  #   newer_patch_same_family (default): the exact version if installed, otherwise the CLOSEST NEWER STABLE ('f') patch of the SAME major.minor
+  #                                      family (6000.3.7f1 -> 6000.3.31f1). Never a downgrade, never another family, never a beta/alpha/hotfix build.
+  #   exact:                             only the requested version.
+  # Every substitution is recorded (requested/actual version, reason) in run.json and accounting.csv. THREAT TO VALIDITY: a successful
+  # compilation does not establish that metrics are equivalent across Editor versions (see docs/research/THREATS_TO_VALIDITY.md).
+  version_policy: newer_patch_same_family
   timeout_seconds: 1800                       # first import of a project can take many minutes
   max_parallel: 1                             # Unity Editors running at the same time (also bounded by --workers)
   # extra_args: []                            # appended after the validated flags (-batchmode -nographics -projectPath .. -executeMethod .. -logFile .. -quit)

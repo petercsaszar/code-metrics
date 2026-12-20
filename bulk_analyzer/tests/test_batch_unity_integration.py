@@ -34,7 +34,10 @@ case "$proj" in /*) ;; *) echo "relative -projectPath" >&2; exit 9;; esac
 case "$log" in /*) ;; *) echo "relative -logFile" >&2; exit 9;; esac
 mkdir -p "$(dirname "$log")"
 echo "visible secret-like variables: $(env | grep -ci -e gitlab -e api_key -e glpat -e extraheader)" > "$log"
+echo "Unity Editor version:    $(basename "$(dirname "$0")") (abcdef123456)" >> "$log"
 echo "cwd-independent: $proj" >> "$log"
+[ -n "$FAKE_UNITY_UPGRADE" ] && printf 'm_EditorVersion: %s\n' "$(basename "$(dirname "$0")")" > "$proj/ProjectSettings/ProjectVersion.txt"
+[ -n "$FAKE_UNITY_TOUCH_CS" ] && echo "// rewritten by the editor (API updater)" >> "$proj/Assets/Game.cs"
 [ -n "$FAKE_UNITY_EXIT" ] && [ "$FAKE_UNITY_EXIT" != "0" ] && exit "$FAKE_UNITY_EXIT"
 name=$(basename "$proj")
 cat > "$proj/Assembly-CSharp.csproj" <<'XML'
@@ -174,6 +177,74 @@ class UnityEndToEnd(unittest.TestCase):
         self.assertNotIn(self.tmp, json.dumps(structural))
         self.assertEqual(br.integrity_check(out), "ok")
         self.assertNotIn("glpat", json.dumps(result))                                      # the token appears nowhere in the run record
+
+    # ---- editor version selection (author decision 2026-12-20) and protection of the student repository ---------------------------------
+    def install(self, *versions):
+        hub = os.path.join(self.tmp, "Hub3")
+        for v in versions:
+            write(os.path.join(hub, v, "Unity"), FAKE_EDITOR)
+            os.chmod(os.path.join(hub, v, "Unity"), 0o755)
+        self.cfg["unity"] = {"editor_path_template": os.path.join(hub, "{version}", "Unity"), "fallback": "none"}
+
+    def p02_origin(self):
+        origin = os.path.join(self.tmp, "origin_p02")
+        files = {"Game/ProjectSettings/ProjectVersion.txt": "m_EditorVersion: 6000.3.7f1\nm_EditorVersionWithRevision: 6000.3.7f1 (aaaaaaaaaaaa)\n",
+                 "Game/Assets/Game.cs": GAME_CS}
+        return origin, make_origin(origin, files)
+
+    def test_newer_patch_of_the_same_family_is_used_and_recorded_end_to_end(self):
+        self.install("6000.3.31f1", "6000.3.2f1", "6000.4.1f1")
+        origin, sha = self.p02_origin()
+        result, _ = self.run_snapshot(origin, sha)
+        self.assertEqual(result["status"], "complete", result)
+        g = result["generation"]
+        u = g["unity"]
+        self.assertEqual((u["requested_version"], u["actual_version"], u["version_substituted"]), ("6000.3.7f1", "6000.3.31f1", True))
+        self.assertEqual(u["editor_reported_version"], "6000.3.31f1")                       # the Editor that ran says so itself
+        self.assertEqual(g["strategy"], "unity_editor_sync")
+        self.assertFalse(g["degraded"])
+        self.assertEqual(g["fallback"], {"policy": "none", "used": False, "reason": None})
+        self.assertTrue(any("substituted" in w for w in u["warnings"]))
+        row = br.accounting(self.paths, {**self.cfg, "milestones": [{"key": "M1"}], "projects": [{"label": "P01"}]})[0]
+        self.assertEqual((row["unity_requested_version"], row["unity_actual_version"], row["unity_version_substituted"]), ("6000.3.7f1", "6000.3.31f1", True))
+
+    def test_without_a_usable_patch_the_run_fails_and_no_solution_is_synthesised(self):
+        self.install("6000.4.1f1", "6000.3.2f1")                                            # another family / older patch only
+        origin, sha = self.p02_origin()
+        result, _ = self.run_snapshot(origin, sha)
+        self.assertEqual(result["status"], "failed")
+        self.assertTrue(result["reason"].startswith("unity_editor_not_installed"))
+        self.assertIn("never downgraded", result["reason"])
+        self.assertFalse(result["generation"]["fallback"]["used"])
+        self.assertFalse(os.path.exists(os.path.join(self.paths.run_dir("P01", "M1"), "metrics.json")))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "work", "P01", "Game", "Game.sln")))
+
+    def test_the_student_repository_is_never_modified_and_pushing_from_the_analysis_copy_is_impossible(self):
+        self.install("6000.3.31f1")
+        origin, sha = self.p02_origin()
+        before = (sh("git", "for-each-ref", cwd=origin), sh("git", "status", "--porcelain", "--ignored", cwd=origin))
+        result, _ = self.run_snapshot(origin, sha, {"FAKE_UNITY_UPGRADE": "1", "FAKE_UNITY_TOUCH_CS": "1"})
+        self.assertEqual(result["status"], "complete", result)
+        self.assertEqual((sh("git", "for-each-ref", cwd=origin), sh("git", "status", "--porcelain", "--ignored", cwd=origin)), before)
+        work = os.path.join(self.tmp, "work", "P01")
+        self.assertEqual(sh("git", "remote", "get-url", "--push", "origin", cwd=work), br.PUSH_DISABLED_URL)
+        self.assertEqual(sh("git", "remote", "get-url", "origin", cwd=work), origin)           # fetching still works
+        push = subprocess.run(["git", "push", "origin", "HEAD:refs/heads/should-not-exist"], cwd=work, capture_output=True, text=True)
+        self.assertNotEqual(push.returncode, 0)
+        self.assertEqual(sh("git", "for-each-ref", cwd=origin), before[0])
+
+    def test_changes_made_by_the_editor_in_the_local_copy_are_recorded_and_flagged(self):
+        self.install("6000.3.31f1")
+        origin, sha = self.p02_origin()
+        result, _ = self.run_snapshot(origin, sha, {"FAKE_UNITY_UPGRADE": "1", "FAKE_UNITY_TOUCH_CS": "1"})
+        wc = result["generation"]["working_copy"]
+        self.assertEqual(sorted(wc["modified_tracked"]), ["Game/Assets/Game.cs", "Game/ProjectSettings/ProjectVersion.txt"])
+        self.assertEqual(wc["modified_source_files"], ["Game/Assets/Game.cs"])
+        self.assertGreaterEqual(wc["untracked_count"], 2)                                      # the generated solution and project
+        self.assertTrue(any("tracked .cs file" in w for w in result["generation"]["warnings"]))
+        self.assertEqual(result["generation"]["unity"]["requested_version"], "6000.3.7f1")    # read BEFORE the Editor rewrote ProjectVersion.txt
+        row = br.accounting(self.paths, {**self.cfg, "milestones": [{"key": "M1"}], "projects": [{"label": "P01"}]})[0]
+        self.assertIn("tracked .cs file", row["warnings"])
 
     def test_token_is_removed_from_the_batch_process_environment_once_read(self):
         pytest_requests = __import__("importlib").util.find_spec("requests")

@@ -13,6 +13,9 @@ Machine: Windows, .NET SDK 8.0.428, Unity Editor 6000.1.15f1. Verified by hand o
 | A4 | Successful analysis of the Editor-generated solution: **5 projects `complete`, 0 compilation errors, 443 method-level entities, 71 class-level entities, 124 diagnostics** | author-reported (manual workflow; analyzer built from `3b30c7d`, i.e. Roslyn 5.6.0 with the version string still `1.2.0`) | The rerun must reproduce these numbers for P01/M3 (acceptance check below); version string is now `1.3.0` |
 | A5 | Required steps: clean checkout → Editor batch sync (exit 0) → **no** `dotnet build` of the generated solution → analyze with the upgraded analyzer and an explicit MSBuild path | author-validated | Implemented as the default Unity path (`generation.strategy = unity_editor_sync`) |
 
+| A6 | **The automated P01/M3 run reproduces the manual result exactly**: 5 C# projects, 0 compilation errors, 443 method entities, 71 class entities, 124 diagnostics | author-reported (batch runner 1.3.0, exact Unity version installed) | Acceptance check below is **met** for P01/M3 (as reported; the pipeline commit of that run is the author's to state — it predates the `pipeline` record) |
+| A7 | **P02 requests Unity 6000.3.7f1 for all three milestones; 6000.3.31f1 is installed** | author-reported | Editor patch policy `newer_patch_same_family` (D-31): P02 snapshots will run on 6000.3.31f1 and be recorded as substituted; threat T-U1 |
+
 **Acceptance check for the rerun (P01/M3, same commit):** `generation.strategy = unity_editor_sync`, `unity.version = 6000.1.15f1`, `unity.sync.exit_code = 0`, `dotnet_build.performed = false`, `metrics.json` status `complete`, 5 projects, 0 compile errors, 443 method + 71 class entities (`summary.method_entities` / `class_entities` summed over projects) and 124 diagnostics in `diagnostics.xml`. A difference is a finding to explain, not to adjust away.
 
 ## B. Rerun (1.3.0) — template

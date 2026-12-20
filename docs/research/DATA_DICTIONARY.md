@@ -67,7 +67,9 @@ Pseudonymisation: project labels (`P01…`) are chosen by the researcher in `exp
 | `degraded` | `true` only for `unity_synthetic_fallback`. **Exclude or analyse separately; never pool silently.** |
 | `solution`, `solution_candidates[]`, `solution_candidate_count` | chosen solution (relative to the repository) and the candidates it was chosen from (`dotnet_solution`: shallowest first, `.sln` before `.slnx`, then alphabetical) |
 | `checkout` | `{head, clean}`: HEAD equals the selected commit and `git status --porcelain --ignored` was empty before anything ran (no stale `Library/`, `obj/`, `bin/`, DLLs) |
-| `unity.version`, `unity.revision` | from `ProjectSettings/ProjectVersion.txt` (the version the project *requests*; the Editor used is the exact same version, never a neighbour) |
+| `unity.version`, `unity.revision`, `unity.requested_version` | from `ProjectSettings/ProjectVersion.txt`, read **before** the Editor ran (a newer Editor rewrites that file): the version the project *requests* |
+| `unity.actual_version`, `unity.version_substituted`, `unity.version_selection_reason`, `unity.version_policy`, `unity.installed_in_requested_family[]` | the Editor that was run (`null` if none usable), whether it differs from the request, why this one (or why none), the policy (`newer_patch_same_family` or `exact`) and the installed versions of the requested major.minor family. **Substituted snapshots must be reportable separately** (see `THREATS_TO_VALIDITY.md` T-U1) |
+| `unity.editor_reported_version` | version printed in the Editor's own log (best effort; a difference to `actual_version` is a warning) |
 | `unity.project_root`, `unity.other_unity_projects_ignored[]` | the Unity project analysed (shallowest) and any further Unity projects in the repository (not analysed) |
 | `unity.editor_found`, `editor_source`, `editor_candidates_tried` | how the Editor was located (`editors` / `editor_path_template` / `default_template` / `unresolved`) |
 | `unity.committed_generated_files[]`, `rewritten_by_editor[]`, `created_by_editor[]`, `deleted_by_editor[]` | root-level `*.sln/*.slnx/*.csproj` present in the commit, and what the Editor changed (content hash before/after), created or deleted. Version-controlled files are **kept** by default |
@@ -76,7 +78,9 @@ Pseudonymisation: project labels (`P01…`) are chosen by the researcher in `exp
 | `unity.sync` | `command` (flag sequence `-batchmode -nographics -projectPath .. -executeMethod UnityEditor.SyncVS.SyncSolution -logFile .. -quit`; paths shown as `<repo>/…`, `<run>/…`; Editor as file name), `exit_code` (null on timeout/launch error), `timed_out`, `duration_s`, `log` (relative), `bytes`, `sha256`, `tail` |
 | `unity.solution_projects`, `missing_project_count`, `missing_projects[]` | project files the generated solution references, and how many do not exist on disk (≠ 0 ⇒ `unity_sync_incomplete`) |
 | `unity.failure` | the categorised reason of a failed Editor attempt (kept even when a configured fallback then succeeded) |
-| `fallback` | `{policy: none\|synthetic, used, reason}` |
+| `fallback` | `{policy: none\|synthetic, used, reason}`. Independent of Editor substitution: a missing Editor never enables the synthetic generator |
+| `working_copy` | what generation changed in the LOCAL analysis copy relative to the commit: `modified_tracked[]`, `modified_tracked_count`, `modified_source_files[]` (`.cs`), `untracked_count`. The student repository itself is never modified (clones have pushing disabled); `ProjectVersion.txt` is expected to appear here after a substituted/newer Editor ran |
+| `warnings[]` | generation-level warnings, e.g. tracked `.cs` files modified before the analysis. Copied into `accounting.csv.warnings` |
 | `dotnet_build` | `{performed, exit_code, log, skipped_reason, environment_note}`. `performed: false` for Editor-generated solutions |
 | `analyzer_command_args` | the analyzer command with absolute paths reduced to file names |
 | `analyzer_log` | `{path, bytes, sha256, tail}` |
@@ -86,3 +90,6 @@ Pseudonymisation: project labels (`P01…`) are chosen by the researcher in `exp
 `reason` of a failed run starts with the category (`unity_sync_failed: Editor exit code 1`). Compilation health of the analysed solution stays in `metrics.json` (`projects[].compilation`: errors, warnings, `error_ids`, locations) and is summarised in `run.json.metrics_summary`.
 
 Manifest: `analysis_workflow` (immutable on resume) records the checkout rule, solution selection rule, Unity policy (`fallback`, `extra_args`, `timeout_seconds`, `remove_committed_generated_files`, `dotnet_build_after_editor_sync: false`), the custom build command and the credential-scrubbing rule. Editor *paths* are deliberately not part of it (machine specific).
+
+## `run.json` → `pipeline` and the accounting columns for pooling (since 2026-12-20)
+`pipeline = {commit, dirty, workflow_sha256}`: repository commit of the analyzer + Python pipeline, whether the working tree was dirty, and the SHA-256 of the manifest's `analysis_workflow`. Two runs may be pooled only if all three are equal. `accounting.csv` adds `pipeline_commit`, `pipeline_dirty`, `workflow_sha256` (12 chars), `unity_requested_version`, `unity_actual_version`, `unity_version_substituted` (`unity_version` = requested, kept for compatibility). `batch_runner run` refuses to continue an experiment containing finished runs with another (or no) pipeline identity (override: `--allow-mixed-pipeline`, recorded in the manifest and not poolable); `report` prints a warning when identities are mixed and a note when substituted Editors were used.

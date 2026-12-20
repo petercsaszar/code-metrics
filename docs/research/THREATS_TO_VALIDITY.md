@@ -1,0 +1,26 @@
+# THREATS_TO_VALIDITY
+
+Started 2026-12-20 with the threats that are already known from the instrument and pipeline work. It is **not** the paper's validity section: it lists what has been observed or follows from the implementation, with its status. Extend it with empirical findings after the pilot/full run.
+
+## Unity Editor version substitution (T-U1) — open, mitigated by recording, **not eliminated**
+**What:** a snapshot that requests Unity `6000.3.7f1` (ProjectVersion.txt) may be analysed with the Editor of a *newer stable patch of the same major.minor family* (`6000.3.31f1`) when the exact version is not installed (`unity.version_policy: newer_patch_same_family`, author decision 2026-12-20). Never a downgrade, never another family, never a pre-release/hotfix build; the exact version is always preferred.
+**Why this matters:** compiling successfully with the substituted Editor shows only that the generated projects compile. It does **not** show that the measured values equal those of the requested Editor. Mechanisms by which a patch version can change what is measured (none quantified yet):
+1. *Generated project files*: the Editor writes the `.csproj` (preprocessor defines such as `UNITY_6000_3_OR_NEWER`, referenced Unity/package assemblies, language version, analyzers/source generators). `#if` blocks change which code is parsed, so even purely syntactic metrics (Cyclomatic Complexity, Maintainability Index, Bumpy Road, parameter count) can differ for code under conditional compilation.
+2. *Resolved references*: Class Coupling and the member-access graphs of LCOM4/LCOM5 use the semantic model; a different set/version of Unity and package assemblies changes which types resolve (`unresolved_types`, `external_types`, `project_types` split) and could change coupling values.
+3. *Editor-side source changes*: opening a project with a different patch can upgrade `ProjectSettings` and may rewrite tracked files (API updater). Such changes are recorded (`generation.working_copy`) and flagged when a tracked `.cs` file changed; the analysed code then differs from the commit.
+4. *Which projects exist*: package/asmdef projects included in the generated solution may differ between versions (not filtered, see below).
+**What is recorded** (per snapshot, `run.json` → `generation.unity`, and `accounting.csv`): `requested_version`, `actual_version`, `version_substituted`, `version_selection_reason`, `version_policy`, the installed versions of the requested family, the version the Editor reports in its own log, warnings, working-copy changes; the policy is part of the immutable manifest.
+**What is not known:** whether any metric value changes between patches on real student projects. No equivalence experiment has been run.
+**Recommended handling:** (a) report how many snapshots were substituted, by project and milestone; (b) run every analysis that pools projects **with and without** substituted snapshots (sensitivity analysis; filter on `unity_version_substituted`); (c) where two Editor patches of the same family are installed, analyse one or two Unity snapshots with both and compare per-entity values (a direct equivalence check; optional, not done); (d) never describe substituted snapshots as analysed "with the project's Unity version".
+
+## Other Unity-specific threats (known)
+* **T-U2 Project set**: Editor-generated solutions contain Unity's own assemblies (`Assembly-CSharp`, `Assembly-CSharp-Editor`, asmdef and possibly package projects). Which count as student code is not filtered; entity counts and denominators depend on it. (The validated P01/M3 run had 5 projects.)
+* **T-U3 Committed solution files**: version-controlled `*.sln/*.csproj` in the Unity root are kept; if the Editor leaves a committed solution untouched, regeneration cannot be proven (warning recorded).
+* **T-U4 Synthetic solutions**: the legacy generator produced hundreds of compilation errors on the pilot project; such snapshots are only produced with `unity.fallback: synthetic`, then flagged `degraded`; `unity.fallback: none` is the confirmed setting.
+* **T-U5 One Unity project per repository** is analysed (the shallowest); others are listed, not measured.
+
+## Instrument / pipeline
+* **T-P1 Roslyn 4.13 → 5.6.0**: no difference on the 49 synthetic experiments; equivalence on real code not measured. The author reports the manual Unity analysis reproduced by the automated runner (P01/M3: 5 projects, 0 errors, 443 + 71 entities, 124 diagnostics).
+* **T-P2 Mixed pipeline versions**: results from different pipeline commits/workflows must not be pooled. Since 2026-12-20 each `run.json` records the pipeline identity (commit, dirty flag, workflow hash), `run` refuses to continue an experiment with another pipeline, and `report` warns on mixing.
+* **T-P3 Editor-generated vs. dotnet-built solutions** are different measurement conditions for Unity vs. non-Unity projects (Unity: no restore/build; others: restore+build). Framework comparisons should be read with this in mind.
+* Earlier findings (metric conventions, thresholds, MI scale, Bumpy heuristic, instructor-version unknown, etc.) are documented in `METRIC_VALIDATION.md`, `METRIC_CONVENTIONS.md`, `THRESHOLD_ANALYSIS.md` and `RESEARCH_AUDIT.md` and still have to be consolidated here.

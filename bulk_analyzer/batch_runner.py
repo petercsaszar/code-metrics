@@ -158,10 +158,39 @@ def analysis_workflow(cfg: dict) -> dict:
         "unity": {"sync_method": "UnityEditor.SyncVS.SyncSolution", "fallback": unity.get("fallback", "none"),
                   "extra_args": list(unity.get("extra_args") or []), "timeout_seconds": int(unity.get("timeout_seconds", 1800)),
                   "remove_committed_generated_files": bool(unity.get("remove_committed_generated_files", False)),
+                  "version_policy": unity.get("version_policy", "newer_patch_same_family"),
+                  "substitutable_release_types": ["f"],
                   "dotnet_build_after_editor_sync": False},
         "dotnet_build": {"custom_build_command": cfg.get("custom_build_command"), "restore_and_build_for_non_unity": True},
         "child_process_environment": "credential-like variables removed (subprocess_env.py)",
     }
+
+
+def pipeline_identity(manifest: dict) -> dict:
+    """What 'the same pipeline' means for pooling results: analyzer/pipeline commit, a clean tree, and the analysis workflow."""
+    env = manifest.get("environment", {})
+    return {"commit": env.get("analyzer_repository_commit"), "dirty": bool(env.get("working_tree_dirty")),
+            "workflow_sha256": sha256_text(json.dumps(manifest.get("analysis_workflow", {}), sort_keys=True))}
+
+
+def check_pipeline_consistency(paths: Paths, identity: dict) -> list[str]:
+    """Descriptions of finished runs of this experiment that were produced by a DIFFERENT pipeline (or by one that did not record it)."""
+    problems = []
+    raw = os.path.join(paths.root, "raw")
+    if not os.path.isdir(raw):
+        return problems
+    for label in sorted(os.listdir(raw)):
+        for ms in sorted(os.listdir(os.path.join(raw, label))):
+            rj = paths.run_json(label, ms)
+            if not os.path.exists(rj):
+                continue
+            recorded = read_json(rj).get("pipeline")
+            if recorded is None:
+                problems.append(f"{label}/{ms}: produced by a pipeline version that did not record its identity")
+            elif recorded != identity:
+                diff = [k for k in identity if recorded.get(k) != identity[k]]
+                problems.append(f"{label}/{ms}: pipeline differs in {', '.join(diff)} (recorded commit {str(recorded.get('commit'))[:10]}, current {str(identity['commit'])[:10]})")
+    return problems
 
 
 IMMUTABLE_KEYS = ("experiment_config_sha256", "dataset_selection", "milestone_rules", "analysis_workflow")
@@ -245,6 +274,8 @@ def run_one(paths: Paths, cfg: dict, world: World, project: dict, snapshot: dict
     attempt = (previous["attempt"] + 1) if previous else 1
     record = {"schema": SCHEMA, "experiment_id": cfg["experiment_id"], "project": label, "milestone": ms,
               "attempt": attempt, "started_utc": now_utc(), "snapshot": snapshot}
+    if cfg.get("_pipeline"):
+        record["pipeline"] = cfg["_pipeline"]
 
     if snapshot["status"] != "selected":
         record.update(status="not_selected", reason=snapshot["status"], finished_utc=now_utc())
@@ -335,12 +366,21 @@ def accounting(paths: Paths, cfg: dict) -> list[dict]:
                              "generation_strategy": (r.get("generation") or {}).get("strategy", ""),
                              "degraded": bool((r.get("generation") or {}).get("degraded", False)),
                              "unity_version": ((r.get("generation") or {}).get("unity") or {}).get("version", ""),
+                             "unity_requested_version": ((r.get("generation") or {}).get("unity") or {}).get("requested_version", ""),
+                             "unity_actual_version": ((r.get("generation") or {}).get("unity") or {}).get("actual_version") or "",
+                             "unity_version_substituted": bool(((r.get("generation") or {}).get("unity") or {}).get("version_substituted", False)),
+                             "pipeline_commit": (r.get("pipeline") or {}).get("commit", ""),
+                             "pipeline_dirty": (r.get("pipeline") or {}).get("dirty", ""),
+                             "workflow_sha256": ((r.get("pipeline") or {}).get("workflow_sha256") or "")[:12],
                              "warnings": "; ".join((r.get("snapshot") or {}).get("warnings", [])
-                                                   + ((r.get("generation") or {}).get("unity") or {}).get("warnings", []))})
+                                                   + ((r.get("generation") or {}).get("unity") or {}).get("warnings", [])
+                                                   + (r.get("generation") or {}).get("warnings", []))})
             else:
                 rows.append({"project": project["label"], "milestone": ms["key"], "framework": project.get("framework", ""),
                              "status": "not_run", "reason": "", "attempt": 0, "commit": "", "reused_from": "", "integrity": "n/a",
-                             "generation_strategy": "", "degraded": False, "unity_version": "", "warnings": ""})
+                             "generation_strategy": "", "degraded": False, "unity_version": "",
+                             "unity_requested_version": "", "unity_actual_version": "", "unity_version_substituted": False,
+                             "pipeline_commit": "", "pipeline_dirty": "", "workflow_sha256": "", "warnings": ""})
     return rows
 
 
@@ -417,6 +457,8 @@ class GitLabWorld:
         if not os.path.isdir(os.path.join(path, ".git")):
             os.makedirs(self.work_root, exist_ok=True)
             subprocess.run(["git", "clone", "--quiet", info["http_url_to_repo"], path], check=True, env=env, timeout=1800)
+        # the clone is an analysis copy: make an accidental push impossible (the student repositories are never modified)
+        subprocess.run(["git", "-C", path, "remote", "set-url", "--push", "origin", PUSH_DISABLED_URL], check=True, env=env)
         subprocess.run(["git", "-C", path, "fetch", "--quiet", "origin", commit_sha], check=False, env=env, timeout=1800)
         subprocess.run(["git", "-C", path, "reset", "--hard", "--quiet"], check=True, env=env)
         subprocess.run(["git", "-C", path, "checkout", "--quiet", "--force", "--detach", commit_sha], check=True, env=env)
@@ -481,6 +523,14 @@ class GitLabWorld:
             generation["dotnet_build"] = build
             build_note = "" if build["exit_code"] == 0 else f"build failed ({build['exit_code']}); analysing anyway\n"
 
+        # 3b. what did the generation step change in the local copy? (never in the student repository: pushing is disabled)
+        generation["working_copy"] = working_copy_changes(repo_path)
+        if generation["working_copy"]["modified_source_files_count"]:
+            wc = generation["working_copy"]
+            generation.setdefault("warnings", []).append(
+                f"{wc['modified_source_files_count']} tracked .cs file(s) were modified in the working copy before the analysis "
+                f"(e.g. {wc['modified_source_files'][0]}): the analysed code differs from the commit")
+
         # 4. analyzer CLI (loads and compiles student code through MSBuildWorkspace -> same scrubbed environment)
         cli = cfg.get("analyzer", {})
         command = (["dotnet", os.path.abspath(cli["dll"])] if cli.get("dll")
@@ -503,6 +553,24 @@ class GitLabWorld:
             fh.write(text)
         generation["analyzer_log"] = {"path": "logs/analyzer.log", **uw.file_info(log_path)}
         return AnalyzeResult(done.returncode, build_note + text, generation)
+
+
+PUSH_DISABLED_URL = "push-disabled://analysis-copy-never-push"
+
+
+def working_copy_changes(repo_path: str, git: Optional[Callable[[list[str]], str]] = None) -> dict:
+    """What the generation step (Unity Editor, dotnet restore/build) changed in the LOCAL analysis copy: tracked files modified relative to the
+    commit and untracked files. A modified tracked ``.cs`` file means the analysed code differs from the commit."""
+    git = git or (lambda args: _git(repo_path, args))
+    modified, untracked = [], 0
+    for line in git(["status", "--porcelain", "--untracked-files=all"]).splitlines():
+        if line.startswith("??"):
+            untracked += 1
+        elif line.strip():
+            modified.append(line[3:].strip().strip('"'))
+    sources = [m for m in modified if m.lower().endswith(".cs")]
+    return {"modified_tracked_count": len(modified), "modified_tracked": modified[:50], "modified_source_files_count": len(sources),
+            "modified_source_files": sources[:20], "untracked_count": untracked}
 
 
 def _git(repo_path: str, args: list[str]) -> str:
@@ -586,6 +654,15 @@ def preflight(cfg: dict, which: Callable[[str], Optional[str]] = shutil.which, i
     if unity_expected or unity:
         if unity.get("fallback", "none") not in ("none", "synthetic"):
             add("error", "unity.fallback", "must be 'none' or 'synthetic'")
+        from bulk_analyzer import unity_workflow as uw
+        policy = unity.get("version_policy", "newer_patch_same_family")
+        if policy not in uw.VERSION_POLICIES:
+            add("error", "unity.version_policy", f"must be one of {', '.join(uw.VERSION_POLICIES)}")
+        else:
+            versions = sorted(uw.installed_editors(unity, isfile))
+            if versions:
+                add("info", "unity.editors", f"installed Editors found: {', '.join(versions)}; policy {policy} "
+                                             "(exact version preferred, otherwise the closest newer stable patch of the same major.minor family, never a downgrade)")
         for version, path in (unity.get("editors") or {}).items():
             if not isfile(os.path.abspath(os.path.expanduser(str(path)))):
                 add("error", f"unity.editors[{version}]", f"editor not found: {os.path.abspath(os.path.expanduser(str(path)))}")
@@ -623,6 +700,8 @@ def main(argv: list[str] | None = None, world_factory: Callable[[dict, str], Wor
     ap.add_argument("--retry-failed", action="store_true")
     ap.add_argument("--refresh-selection", action="store_true", help="re-resolve the commits (changes the dataset!)")
     ap.add_argument("--allow-manifest-change", action="store_true")
+    ap.add_argument("--allow-mixed-pipeline", action="store_true",
+                    help="run even though finished runs of this experiment came from another pipeline commit/workflow (results are then NOT poolable)")
     args = ap.parse_args(argv)
 
     cfg = load_config(args.config)
@@ -639,6 +718,12 @@ def main(argv: list[str] | None = None, world_factory: Callable[[dict, str], Wor
             w.writerows(rows)
         from collections import Counter
         print(dict(Counter(r["status"] for r in rows)))
+        identities = {(r["pipeline_commit"], r["pipeline_dirty"], r["workflow_sha256"]) for r in rows if r["status"] != "not_run"}
+        if len(identities) > 1:
+            print(f"WARNING: results of {len(identities)} different pipeline versions are mixed in this experiment (see the pipeline_* columns of accounting.csv): do not pool them")
+        substituted = [r for r in rows if r["unity_version_substituted"]]
+        if substituted:
+            print(f"NOTE: {len(substituted)} snapshot(s) were analysed with a substituted Unity Editor patch version (columns unity_requested_version / unity_actual_version)")
         return 0
 
     if args.command == "preflight" or args.command == "run":
@@ -662,6 +747,22 @@ def main(argv: list[str] | None = None, world_factory: Callable[[dict, str], Wor
 
     manifest = build_manifest(cfg, capture_environment(repo_root, (cfg.get("analyzer") or {}).get("config")))
     ensure_manifest(paths, manifest, args.allow_manifest_change)
+    identity = pipeline_identity(manifest)
+    cfg["_pipeline"] = identity
+    if args.command == "run":
+        mismatches = check_pipeline_consistency(paths, identity)
+        if mismatches and not args.allow_mixed_pipeline:
+            print("refusing to continue: this experiment already contains results of a different pipeline version:")
+            for m in mismatches[:10]:
+                print("  " + m)
+            print("Start a NEW experiment_id with the current pipeline (recommended), or re-run with the pipeline that produced the existing results "
+                  "(git checkout <recorded commit>), or pass --allow-mixed-pipeline knowing the results must not be pooled.")
+            return 2
+        if mismatches:
+            existing = read_json(paths.manifest)
+            existing.setdefault("environment_changes_on_resume", []).append(
+                {"at_utc": now_utc(), "mixed_pipeline_override": True, "affected_runs": len(mismatches), "current_pipeline": identity})
+            write_json_atomic(paths.manifest, existing)
     world = (world_factory or (lambda c, r: GitLabWorld(c, r)))(cfg, repo_root)
     projects = _select_projects(cfg, args.only)
     selection = resolve_selection(paths, cfg, world, projects, args.refresh_selection)

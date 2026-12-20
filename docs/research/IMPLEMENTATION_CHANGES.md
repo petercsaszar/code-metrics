@@ -1,6 +1,6 @@
 # IMPLEMENTATION_CHANGES — Phase 2b/2c/2d: implementation correction, data-collection readiness, Unity integration
 
-> **Phase 2d (analyzer 1.3.0: Roslyn 5.6.0, Unity Editor workflow, credential scrubbing, config-path fix) is documented in §9.** Phase 2c (analyzer 1.2.0) is documented in §8 (author decisions of 2026-12, structured export, offline calibration, batch runner). §1–§7 describe Phase 2b (1.1.0) and remain valid except where §8 says otherwise.
+> **Phase 2e (Unity Editor patch selection, pipeline identity, local-copy protection) is documented in §10.** **Phase 2d (analyzer 1.3.0: Roslyn 5.6.0, Unity Editor workflow, credential scrubbing, config-path fix) is documented in §9.** Phase 2c (analyzer 1.2.0) is documented in §8 (author decisions of 2026-12, structured export, offline calibration, batch runner). §1–§7 describe Phase 2b (1.1.0) and remain valid except where §8 says otherwise.
 
 Analyzer tool version **1.1.0** (baseline: 1.0.0). Branch `claude/peaceful-allen-9ozqix`. Scope: correct the defects confirmed in `METRIC_VALIDATION.md` (M1–M12) **without** redefining metrics, changing threshold values, excluding library dependencies or adding features. Full data collection, threshold calibration and the pilot have **not** been started.
 
@@ -184,3 +184,40 @@ Input: the author's Windows pilot (`PILOT_REPORT.md` §A) and the author's commi
 | Tool | `1.3.0` (Roslyn 5.6.0); shipped thresholds unchanged: Bumpy 2 · FPC 4 · LCOM4 4 · LCOM5 0.5 · MI 65 · CC 6 · Coupling 15 |
 | Sandbox | .NET SDK 8.0.134, Python 3.13.18; author machine: SDK 8.0.428, Unity 6000.1.15f1 |
 | Tests | C# 203/203 · Python 119/119 · 49 experiments 0 mismatches, identical to 1.2.0 |
+
+---
+
+## 10. Phase 2e — Unity Editor patch selection and protection against mixed pipelines
+
+Input: the author's report that the automated P01/M3 run **exactly reproduces** the manual result (5 C# projects, 0 compilation errors, 443 method entities, 71 class entities, 124 diagnostics) and that P02 requests Unity `6000.3.7f1` for all three milestones while only `6000.3.31f1` is installed. **Not changed:** C# sources, metric definitions, thresholds, analyzer version (**stays 1.3.0**: the DLL is unchanged; the pipeline is identified by its commit and workflow hash, see C31).
+
+### 10.1 Changes
+
+| ID | Change | Class | Impact on measured values |
+|---|---|---|---|
+| C28 | **Editor selection policy** (`unity.version_policy`, default `newer_patch_same_family`, author decision): exact requested version if installed; otherwise the **closest newer stable (`f`) patch of the same major.minor family** (numeric order by patch, then build: `6000.3.7f1 → 6000.3.9f1` before `6000.3.31f1`); never a downgrade, never another family (`6000.4.x`, `6000.0.x`, `2022.3.x`), never alpha/beta/`p`/`c` builds; a non-final or unparseable *requested* version matches only exactly. `exact` disables substitution. Installed Editors are found by scanning the `editor_path_template` / platform Hub directory plus the explicit `unity.editors` map (a version directory without the binary is not installed). The whole policy is the pure function `select_editor_version`. | Author decision (methodological) | **Possibly** differs for substituted snapshots (T-U1): compilation success ≠ metric equivalence. Unchanged for snapshots whose exact Editor is installed (same code path as before: P01/M3 reproduced). |
+| C29 | **Recording**: `generation.unity` gains `requested_version`, `actual_version`, `version_substituted`, `version_selection_reason`, `version_policy`, `installed_in_requested_family`, `editor_reported_version` (best-effort parse of the Editor's own log; a mismatch with the selection is a warning) and a substitution warning; `accounting.csv` gains `unity_requested_version`, `unity_actual_version`, `unity_version_substituted`. The policy is part of the immutable manifest (`analysis_workflow.unity.version_policy`). A failure names the reason (`unity_editor_not_installed: Unity 6000.3.7f1: no exact or newer stable patch of family 6000.3 installed … older, never downgraded: …`). `preflight` validates the policy and lists the installed Editors. | Recording | None. |
+| C30 | **Substitution never enables the synthetic generator**: `unity.fallback` and `unity.version_policy` are independent; an unusable Editor with `fallback: none` is a recorded failure (tests assert the generator is never called). | Author requirement | None. |
+| C31 | **Pipeline identity and no silent mixing**: every `run.json` records `pipeline = {commit, dirty, workflow_sha256}`; `run` **refuses** to continue an experiment containing finished runs with a different identity or none (`--allow-mixed-pipeline` overrides, is written to the manifest, and the results must not be pooled); `report` warns when `accounting.csv` mixes identities and notes substituted snapshots; accounting gains `pipeline_commit`, `pipeline_dirty`, `workflow_sha256`. Consequence: **any new commit (also docs-only) requires a new `experiment_id`** — deliberate strictness. | Reproducibility | None. |
+| C32 | **Student repositories are never modified**: all work happens in local clones; each clone's *push URL is disabled* (`push-disabled://…`) at every checkout (fetch keeps working), `reset --hard`/`clean -ffdx` only touch the local copy. What generation changed locally is recorded in `generation.working_copy` (modified tracked files incl. `ProjectVersion.txt`, modified `.cs` files, untracked count) and a tracked `.cs` modification raises a warning (the analysed code would differ from the commit). It is **not** restored automatically (open decision, §10.3). | Safety + recording | None observed. |
+
+### 10.2 Validation
+* **Python 159/159** (119 before). New tests: the policy (exact preferred, closest newer, numeric ordering, no downgrade, no family crossing, no pre-release/hotfix, non-final request, unparseable request, `exact` policy, same-patch newer build, evidence fields, explicit map, invalid policy), recording/accounting, preflight, pipeline consistency (same pipeline resumes; different commit / dirty tree / missing identity refused with instructions; override recorded; report warnings) and four end-to-end tests with the **real analyzer** and the stand-in Editor: substituted Editor used and recorded (the stand-in reports its own directory version, `editor_reported_version = 6000.3.31f1`), no usable patch ⇒ failed without synthetic solution, student repository byte-identical after the run and `git push` from the clone fails (checked that the same push *succeeds* without the guard), Editor-made `ProjectVersion.txt`/`.cs` changes recorded and flagged while `requested_version` is still the original.
+* **C# 203/203** and **49 experiments** are unaffected (no C# change; not re-run in this phase beyond the unchanged build used by the integration tests).
+* **Not validated**: a real Unity Editor patch substitution (the P02 situation itself), Windows path discovery of the Hub directory, real student repositories.
+
+### 10.3 Remaining limitations / decisions for the author
+1. **Substitution is a threat to validity (T-U1, `THREATS_TO_VALIDITY.md`)**; sensitivity analysis with/without substituted snapshots is recommended; a direct two-Editor equivalence check has not been done.
+2. `p` (hotfix) builds are excluded as substitution targets; say if `p` should count as stable.
+3. Modified tracked `.cs` files are flagged, not restored. If the pilot shows any, decide between restoring them to the commit (analyse committed code) or accepting the Editor-updated code.
+4. The Editor's log-version check is best effort (format not verified against a real Editor log).
+5. §9.3 items 4–7 and §8.3 remain open.
+
+### 10.4 Reproducibility record (Phase 2e)
+| Item | Value |
+|---|---|
+| Base | `05ef374` (Phase 2d + flag sequence/committed-files decision) |
+| Phase 2e commit | `git log 05ef374..HEAD` on `claude/peaceful-allen-9ozqix` |
+| Tool | analyzer `1.3.0` (unchanged DLL); pipeline = commit + `workflow_sha256` (new `version_policy` key in `analysis_workflow`) |
+| Tests | Python 159/159 (see §10.2); C# 203/203 and experiments unchanged |
+

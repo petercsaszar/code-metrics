@@ -85,34 +85,106 @@ def parse_project_version(unity_root: str) -> dict:
 
 
 # --------------------------------------------------------------------------------------------------------------------
-# editor resolution (exact version only - a nearby version is a different compiler/API and must not be substituted)
+# editor resolution
+#
+# Policy (author decision 2026-12-20, `unity.version_policy`):
+#   newer_patch_same_family (default): the exact requested version if installed; otherwise the CLOSEST NEWER STABLE patch release of the SAME
+#                                      major.minor family (6000.3.7f1 -> 6000.3.31f1, never -> 6000.3.2f1, 6000.4.x, 6000.0.x or a beta).
+#   exact:                             only the requested version.
+# A substitution is never silent: requested version, actual version and the reason go into the run record (and the accounting).
+# It is also independent of `unity.fallback`: a missing/unusable Editor never enables synthetic solution generation.
 # --------------------------------------------------------------------------------------------------------------------
+
+VERSION_POLICIES = ("exact", "newer_patch_same_family")
+STABLE_RELEASE_TYPES = ("f",)        # final releases; a (alpha), b (beta), p (patch/hotfix) and c (china) builds are never substituted in
+_UNITY_VERSION = re.compile(r"^(\d+)\.(\d+)\.(\d+)([a-z])(\d+)$")
+
+
+def parse_unity_version(version: str) -> Optional[tuple]:
+    """'6000.3.7f1' -> (6000, 3, 7, 'f', 1); None when the string is not a Unity version."""
+    match = _UNITY_VERSION.match((version or "").strip())
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3)), match.group(4), int(match.group(5))) if match else None
+
 
 @dataclass
 class EditorResolution:
-    version: str
+    version: str                                   # requested (ProjectVersion.txt)
     path: Optional[str]
-    source: str                      # editors | editor_path_template | default_template | unresolved
+    source: str                                    # editors | editor_path_template | default_template | unresolved
     tried: list[str] = field(default_factory=list)
+    actual_version: Optional[str] = None           # the Editor that will run (== version unless substituted)
+    substituted: bool = False
+    reason: Optional[str] = None                   # why this Editor, or why none
+    policy: str = "newer_patch_same_family"
+    installed_in_family: list[str] = field(default_factory=list)   # versions of the same major.minor found on this machine (evidence)
 
 
-def resolve_editor(version: str, unity_cfg: dict, isfile: Callable[[str], bool] = os.path.isfile,
-                   system: Optional[str] = None) -> EditorResolution:
-    tried: list[str] = []
-    explicit = (unity_cfg.get("editors") or {}).get(version)
-    if explicit:
-        explicit = os.path.abspath(os.path.expanduser(str(explicit)))
-        tried.append(explicit)
-        return EditorResolution(version, explicit if isfile(explicit) else None, "editors" if isfile(explicit) else "unresolved", tried)
+def installed_editors(unity_cfg: dict, isfile: Callable[[str], bool] = os.path.isfile, system: Optional[str] = None,
+                      listdir: Callable[[str], list] = os.listdir) -> dict:
+    """{version: (path, source)} of the Editors present on this machine: the explicit `editors` map plus every directory matching the
+    `editor_path_template` / platform default (the `{version}` component is matched against the directory listing)."""
+    found: dict[str, tuple[str, str]] = {}
     template, source = unity_cfg.get("editor_path_template"), "editor_path_template"
     if not template:
         template, source = DEFAULT_TEMPLATES.get(system or platform.system()), "default_template"
-    if template:
-        candidate = os.path.abspath(os.path.expanduser(template.replace("{version}", version)))
-        tried.append(candidate)
+    if template and template.count("{version}") == 1:
+        head, tail = template.split("{version}")
+        head = os.path.expanduser(head)
+        directory, name_prefix = os.path.split(head) if not head.endswith(("/", os.sep)) else (head.rstrip("/" + os.sep) or head, "")
+        component_tail, sep, rest = tail.replace("\\", "/").partition("/")
+        try:
+            names = sorted(listdir(directory))
+        except OSError:
+            names = []
+        for name in names:
+            if name.startswith(name_prefix) and name.endswith(component_tail) and len(name) > len(name_prefix) + len(component_tail):
+                version = name[len(name_prefix):len(name) - len(component_tail)] if component_tail else name[len(name_prefix):]
+                if parse_unity_version(version):
+                    candidate = os.path.abspath(os.path.join(directory, name, *rest.split("/"))) if rest else os.path.abspath(os.path.join(directory, name))
+                    if isfile(candidate):
+                        found[version] = (candidate, source)
+    for version, path in (unity_cfg.get("editors") or {}).items():          # explicit entries win
+        candidate = os.path.abspath(os.path.expanduser(str(path)))
         if isfile(candidate):
-            return EditorResolution(version, candidate, source, tried)
-    return EditorResolution(version, None, "unresolved", tried)
+            found[str(version)] = (candidate, "editors")
+    return found
+
+
+def select_editor_version(requested: str, installed_versions: list[str], policy: str) -> tuple[Optional[str], str]:
+    """(chosen version | None, reason). Pure function: the whole policy lives here."""
+    if requested in installed_versions:
+        return requested, "exact version installed"
+    if policy == "exact":
+        return None, f"policy 'exact': {requested} is not installed"
+    req = parse_unity_version(requested)
+    if req is None:
+        return None, f"'{requested}' is not a parseable Unity version; only an exact match is possible"
+    if req[3] not in STABLE_RELEASE_TYPES:
+        return None, f"{requested} is not a final ('f') release; only an exact match is possible"
+    family = [(v, parse_unity_version(v)) for v in installed_versions]
+    family = [(v, p) for v, p in family if p and p[:2] == req[:2]]
+    newer = sorted(((p[2], p[4], v) for v, p in family if p[3] in STABLE_RELEASE_TYPES and (p[2], p[4]) > (req[2], req[4])))
+    if newer:
+        return newer[0][2], f"closest newer stable patch of family {req[0]}.{req[1]} ({requested} not installed)"
+    older = sorted(v for v, p in family if (p[2], p[4]) < (req[2], req[4]))
+    note = f"; installed in this family but older (never downgraded): {', '.join(older)}" if older else ""
+    return None, f"no exact or newer stable patch of family {req[0]}.{req[1]} installed (versions of other families are never used){note}"
+
+
+def resolve_editor(version: str, unity_cfg: dict, isfile: Callable[[str], bool] = os.path.isfile,
+                   system: Optional[str] = None, listdir: Callable[[str], list] = os.listdir) -> EditorResolution:
+    policy = unity_cfg.get("version_policy", "newer_patch_same_family")
+    if policy not in VERSION_POLICIES:
+        raise UnityFailure("unity_config_invalid", f"unity.version_policy must be one of {VERSION_POLICIES}, got {policy!r}")
+    installed = installed_editors(unity_cfg, isfile, system, listdir)
+    tried = sorted(path for path, _ in installed.values())
+    req = parse_unity_version(version)
+    in_family = sorted(v for v in installed if req and (parse_unity_version(v) or (None, None))[:2] == req[:2])
+    chosen, reason = select_editor_version(version, list(installed), policy)
+    if chosen is None:
+        return EditorResolution(version, None, "unresolved", tried, None, False, reason, policy, in_family)
+    path, source = installed[chosen]
+    return EditorResolution(version, path, source, tried, chosen, chosen != version, reason, policy, in_family)
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -221,6 +293,18 @@ def file_info(path: str) -> dict:
     return {"bytes": size, "sha256": digest.hexdigest(), "tail": tail[-2000:]}
 
 
+_REPORTED_VERSION = re.compile(r"(?:Version is '|Unity Editor version:\s*|Editor version:\s*)(\d+\.\d+\.\d+[a-z]\d+)")
+
+
+def reported_editor_version(log_file: Optional[str], head_bytes: int = 65536) -> Optional[str]:
+    """Best effort: the version the Editor writes at the top of its own log (evidence of what actually ran). None when absent."""
+    if not log_file or not os.path.isfile(log_file):
+        return None
+    with open(log_file, "rb") as fh:
+        match = _REPORTED_VERSION.search(fh.read(head_bytes).decode("utf-8", errors="replace"))
+    return match.group(1) if match else None
+
+
 def run_editor_sync(editor: str, unity_root: str, log_file: str, env: dict, timeout: int, extra_args: list[str] = (),
                     runner: Callable = subprocess.run, lock: Optional[threading.Semaphore] = None) -> dict:
     os.makedirs(os.path.dirname(os.path.abspath(log_file)), exist_ok=True)
@@ -313,9 +397,11 @@ def prepare_unity_solution(repo_path: str, unity_root: str, unity_cfg: dict, out
         return UnityOutcome(solution, generation)
 
     editor = resolve_editor(version["version"], unity_cfg, isfile)
-    gen_unity.update(editor_found=editor.path is not None, editor_source=editor.source, editor_candidates_tried=len(editor.tried))
+    gen_unity.update(requested_version=version["version"], actual_version=editor.actual_version, version_substituted=editor.substituted,
+                     version_selection_reason=editor.reason, version_policy=editor.policy, installed_in_requested_family=editor.installed_in_family,
+                     editor_found=editor.path is not None, editor_source=editor.source, editor_candidates_tried=len(editor.tried))
     if editor.path is None:
-        return fall_back("unity_editor_not_installed", f"Unity {version['version']} not found (exact version required; tried {len(editor.tried)} location(s))")
+        return fall_back("unity_editor_not_installed", f"Unity {version['version']}: {editor.reason}")
 
     before = snapshot_root_generated(unity_root)
     gen_unity["removed_generated_files"] = remove_tracked_generated_files(unity_root) if unity_cfg.get("remove_committed_generated_files") else []
@@ -323,6 +409,14 @@ def prepare_unity_solution(repo_path: str, unity_root: str, unity_cfg: dict, out
     sync = run_editor_sync(editor.path, unity_root, os.path.join(out_dir, "logs", "unity_sync.log"), env,
                            int(unity_cfg.get("timeout_seconds", 1800)), list(unity_cfg.get("extra_args") or []), runner, lock)
     gen_unity["sync"] = portable_sync_record(sync, repo_path, out_dir)
+    warnings: list[str] = []
+    if editor.substituted:
+        warnings.append(f"Unity Editor substituted: requested {version['version']}, ran {editor.actual_version} ({editor.reason})")
+    reported = reported_editor_version(sync.get("log"))
+    gen_unity["editor_reported_version"] = reported
+    if reported and reported != editor.actual_version:
+        warnings.append(f"the Editor's own log reports version {reported}, expected {editor.actual_version}")
+    gen_unity["warnings"] = warnings
     if sync.get("timed_out"):
         return fall_back("unity_sync_timeout", f"Editor did not finish within {unity_cfg.get('timeout_seconds', 1800)} s")
     if sync.get("exit_code") != 0:
@@ -340,7 +434,6 @@ def prepare_unity_solution(repo_path: str, unity_root: str, unity_cfg: dict, out
     preferred = [c for c in candidates if os.path.splitext(os.path.basename(c))[0] == os.path.basename(os.path.abspath(unity_root))]
     solution = (preferred or candidates)[0]
     name = os.path.basename(solution)
-    warnings = []
     if len(candidates) > 1:
         warnings.append(f"{len(candidates)} solutions in the Unity project root; analysed {name}" + (" (named like the project folder)" if preferred else " (first by name)"))
     if name in before and name not in gen_unity["rewritten_by_editor"]:

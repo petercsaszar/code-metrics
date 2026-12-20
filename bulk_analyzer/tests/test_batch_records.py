@@ -1,9 +1,12 @@
 """Run records for the generation workflow, accounting columns, manifest and preflight (fake world, no external tools)."""
+import contextlib
+import io
 import json
 import os
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 from bulk_analyzer import batch_runner as br
 
@@ -72,6 +75,34 @@ class Records(unittest.TestCase):
         self.assertEqual((row["status"], row["generation_strategy"], row["unity_version"], row["degraded"]), ("not_run", "", "", False))
 
 
+class VersionRecords(Records):
+    UNITY = {**GENERATION["unity"], "requested_version": "6000.3.7f1", "actual_version": "6000.3.31f1", "version_substituted": True,
+             "warnings": ["Unity Editor substituted: requested 6000.3.7f1, ran 6000.3.31f1 (closest newer stable patch)"]}
+
+    def test_requested_actual_and_substitution_reach_run_json_and_accounting(self):
+        self.run_one(br.AnalyzeResult(0, "ok", {**GENERATION, "unity": self.UNITY}))
+        with open(self.paths.run_json("P01", "M1"), encoding="utf-8") as fh:
+            u = json.load(fh)["generation"]["unity"]
+        self.assertEqual((u["requested_version"], u["actual_version"], u["version_substituted"]), ("6000.3.7f1", "6000.3.31f1", True))
+        row = br.accounting(self.paths, self.cfg)[0]
+        self.assertEqual((row["unity_requested_version"], row["unity_actual_version"], row["unity_version_substituted"]), ("6000.3.7f1", "6000.3.31f1", True))
+        self.assertIn("substituted", row["warnings"])
+
+    def test_exact_versions_are_not_marked_substituted(self):
+        self.run_one(br.AnalyzeResult(0, "ok", {**GENERATION, "unity": {**self.UNITY, "actual_version": "6000.3.7f1", "version_substituted": False}}))
+        self.assertFalse(br.accounting(self.paths, self.cfg)[0]["unity_version_substituted"])
+
+    def test_generation_level_warnings_reach_the_accounting(self):
+        self.run_one(br.AnalyzeResult(0, "ok", {**GENERATION, "warnings": ["1 tracked .cs file(s) were modified in the working copy"]}))
+        self.assertIn("modified in the working copy", br.accounting(self.paths, self.cfg)[0]["warnings"])
+
+    def test_run_record_carries_the_pipeline_identity_and_it_reaches_the_accounting(self):
+        self.cfg["_pipeline"] = {"commit": "abc123", "dirty": False, "workflow_sha256": "f" * 64}
+        self.run_one(br.AnalyzeResult(0, "ok", GENERATION))
+        row = br.accounting(self.paths, self.cfg)[0]
+        self.assertEqual((row["pipeline_commit"], row["pipeline_dirty"], row["workflow_sha256"]), ("abc123", False, "f" * 12))
+
+
 class Manifest(unittest.TestCase):
     def test_workflow_is_part_of_the_immutable_manifest_and_records_the_unity_policy(self):
         cfg = {"experiment_id": "e", "_text_sha256": "h", "timezone": "UTC", "milestones": [], "projects": [],
@@ -80,6 +111,8 @@ class Manifest(unittest.TestCase):
         self.assertIn("analysis_workflow", br.IMMUTABLE_KEYS)
         wf = manifest["analysis_workflow"]
         self.assertEqual((wf["unity"]["fallback"], wf["unity"]["extra_args"], wf["unity"]["dotnet_build_after_editor_sync"]), ("synthetic", ["-x"], False))
+        self.assertEqual((wf["unity"]["version_policy"], wf["unity"]["substitutable_release_types"]), ("newer_patch_same_family", ["f"]))
+        self.assertEqual(br.build_manifest({**cfg, "unity": {"version_policy": "exact"}}, {})["analysis_workflow"]["unity"]["version_policy"], "exact")
         self.assertFalse(wf["unity"]["remove_committed_generated_files"])                  # default = the validated manual workflow
         self.assertTrue(br.build_manifest({**cfg, "unity": {"remove_committed_generated_files": True}}, {})["analysis_workflow"]["unity"]["remove_committed_generated_files"])
         self.assertEqual(br.build_manifest({**cfg, "unity": {}}, {})["analysis_workflow"]["unity"]["fallback"], "none")
@@ -137,10 +170,109 @@ class Preflight(unittest.TestCase):
         problems = self.run_preflight({**self.cfg, "projects": [{"label": "P03", "framework": "unity"}]})
         self.assertEqual([(p["severity"], p["check"]) for p in problems], [("warning", "unity")])
 
+    def test_invalid_version_policy_is_an_error_and_valid_policies_list_installed_editors(self):
+        bad = {**self.cfg, "projects": [{"label": "P", "framework": "unity"}], "unity": {"version_policy": "closest"}}
+        self.assertIn("unity.version_policy", self.errors(self.run_preflight(bad)))
+        hub = os.path.join(self.tmp, "Hub")
+        for v in ("6000.3.31f1", "6000.3.2f1"):
+            os.makedirs(os.path.join(hub, v))
+            open(os.path.join(hub, v, "Unity"), "w").close()
+        good = {**self.cfg, "unity": {"editor_path_template": os.path.join(hub, "{version}", "Unity")}}
+        info = [p for p in self.run_preflight(good) if p["severity"] == "info"]
+        self.assertEqual(len(info), 1)
+        self.assertIn("6000.3.2f1, 6000.3.31f1", info[0]["message"])
+        self.assertIn("closest newer stable patch", info[0]["message"])
+
     def test_synthetic_fallback_always_warns_that_results_will_be_degraded(self):
         cfg = {**self.cfg, "unity": {"editor_path_template": "/x/{version}", "fallback": "synthetic"}}
         warnings = [p for p in self.run_preflight(cfg) if p["check"] == "unity.fallback" and p["severity"] == "warning"]
         self.assertTrue(warnings and "degraded" in warnings[0]["message"])
+
+
+
+class PipelineConsistency(unittest.TestCase):
+    """Continuing an experiment with another pipeline version must not silently mix results."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.dll = os.path.join(self.tmp, "a.dll")
+        open(self.dll, "w").close()
+        self.config = os.path.join(self.tmp, "experiment.json")
+        with open(self.config, "w", encoding="utf-8") as fh:
+            json.dump({"experiment_id": "e1", "output_root": os.path.join(self.tmp, "results"), "timezone": "UTC",
+                       "milestones": [{"key": "M1", "title_regex": "a"}], "projects": [{"label": "P01", "gitlab_id": 1, "framework": "wpf"}],
+                       "analyzer": {"dll": self.dll}}, fh)
+        self.snap = [{"milestone_key": "M1", "status": "selected", "commit_sha": "abc", "warnings": []}]
+
+        class W(World):
+            def select(w, project, milestones, timezone):
+                return self.snap
+        self.factory = lambda cfg, root: W(br.AnalyzeResult(0, "ok", GENERATION))
+        self.paths = br.Paths(os.path.join(self.tmp, "results", "e1"))
+
+    def env(self, commit, dirty=False):
+        return {"analyzer_repository_commit": commit, "python_pipeline_commit": commit, "working_tree_dirty": dirty, "dotnet_sdk": "8"}
+
+    def main(self, *extra, commit="c1", dirty=False, command="run"):
+        out = io.StringIO()
+        with mock.patch.object(br, "capture_environment", lambda *a: self.env(commit, dirty)), contextlib.redirect_stdout(out):
+            code = br.main([command, "--config", self.config, *extra], world_factory=self.factory)
+        return code, out.getvalue()
+
+    def test_same_pipeline_resumes_and_runs_record_their_identity(self):
+        self.assertEqual(self.main()[0], 0)
+        with open(self.paths.run_json("P01", "M1"), encoding="utf-8") as fh:
+            recorded = json.load(fh)["pipeline"]
+        self.assertEqual((recorded["commit"], recorded["dirty"]), ("c1", False))
+        self.assertEqual(len(recorded["workflow_sha256"]), 64)
+        self.assertEqual(self.main()[0], 0)                                        # resume with the same pipeline
+
+    def test_a_different_commit_is_refused_with_instructions(self):
+        self.main()
+        code, out = self.main(commit="c2")
+        self.assertEqual(code, 2)
+        self.assertIn("different pipeline version", out)
+        self.assertIn("NEW experiment_id", out)
+        self.assertIn("P01/M1", out)
+
+    def test_a_dirty_tree_is_a_different_pipeline(self):
+        self.main()
+        self.assertEqual(self.main(dirty=True)[0], 2)
+
+    def test_runs_from_an_older_runner_without_identity_are_refused(self):
+        self.main()
+        with open(self.paths.run_json("P01", "M1"), encoding="utf-8") as fh:
+            record = json.load(fh)
+        del record["pipeline"]
+        with open(self.paths.run_json("P01", "M1"), "w", encoding="utf-8") as fh:
+            json.dump(record, fh)
+        code, out = self.main()
+        self.assertEqual(code, 2)
+        self.assertIn("did not record its identity", out)
+
+    def test_override_is_possible_but_recorded_and_the_report_warns(self):
+        self.main()
+        self.assertEqual(self.main("--allow-mixed-pipeline", "--retry-failed", commit="c2")[0], 0)
+        with open(self.paths.manifest, encoding="utf-8") as fh:
+            changes = json.load(fh)["environment_changes_on_resume"]
+        self.assertTrue(any(c.get("mixed_pipeline_override") for c in changes))
+
+    def test_the_report_command_prints_the_mixing_warning(self):
+        with open(self.config, encoding="utf-8") as fh:
+            cfg = json.load(fh)
+        cfg["milestones"].append({"key": "M2", "title_regex": "b"})
+        with open(self.config, "w", encoding="utf-8") as fh:
+            json.dump(cfg, fh)
+        for ms, commit in (("M1", "c1"), ("M2", "c2")):
+            os.makedirs(self.paths.run_dir("P01", ms), exist_ok=True)
+            with open(self.paths.run_json("P01", ms), "w", encoding="utf-8") as fh:
+                json.dump({"status": "complete", "attempt": 1, "pipeline": {"commit": commit, "dirty": False, "workflow_sha256": "w" * 64},
+                           "generation": {"unity": {"version_substituted": ms == "M2"}}}, fh)
+        code, out = self.main(command="report")
+        self.assertEqual(code, 0)
+        self.assertIn("2 different pipeline versions are mixed", out)
+        self.assertIn("substituted Unity Editor patch version", out)
 
 
 if __name__ == "__main__":

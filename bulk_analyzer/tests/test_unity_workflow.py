@@ -156,12 +156,6 @@ class EditorResolution(TempDir):
         r = uw.resolve_editor("6000.1.15f1", cfg)
         self.assertEqual((r.path, r.source), (exe, "editor_path_template"))
 
-    def test_a_nearby_version_is_never_substituted(self):
-        write(os.path.join(self.tmp, "Hub", "6000.1.16f1", "Unity"), "")
-        r = uw.resolve_editor("6000.1.15f1", {"editor_path_template": os.path.join(self.tmp, "Hub", "{version}", "Unity")})
-        self.assertIsNone(r.path)
-        self.assertEqual(r.source, "unresolved")
-
     def test_explicit_mapping_wins_over_template(self):
         exe = write(os.path.join(self.tmp, "custom", "Unity"), "")
         r = uw.resolve_editor("1.0f1", {"editors": {"1.0f1": exe}, "editor_path_template": "/nope/{version}"})
@@ -173,10 +167,94 @@ class EditorResolution(TempDir):
                                         "editor_path_template": os.path.join(self.tmp, "Hub", "{version}", "Unity")})
         self.assertIsNone(r.path)
 
-    def test_default_hub_locations_per_platform(self):
-        seen = []
-        uw.resolve_editor("6000.1.15f1", {}, isfile=lambda p: seen.append(p) or False, system="Windows")
-        self.assertTrue(seen[0].replace("\\", "/").endswith("Unity/Hub/Editor/6000.1.15f1/Editor/Unity.exe"))
+    def test_default_hub_locations_per_platform_are_scanned_not_probed(self):
+        listed = []
+
+        def listdir(path):
+            listed.append(path.replace("\\", "/"))
+            return ["6000.1.15f1", "readme.txt"]
+        found = uw.installed_editors({}, isfile=lambda p: True, system="Windows", listdir=listdir)
+        self.assertTrue(listed[0].endswith("Unity/Hub/Editor"))
+        self.assertEqual(list(found), ["6000.1.15f1"])                      # non-version entries are ignored
+        self.assertTrue(found["6000.1.15f1"][0].replace("\\", "/").endswith("Unity/Hub/Editor/6000.1.15f1/Editor/Unity.exe"))
+        self.assertEqual(found["6000.1.15f1"][1], "default_template")
+
+
+class EditorSelectionPolicy(TempDir):
+    """Author decision 2026-12-20: exact if installed, else the closest NEWER stable patch of the SAME major.minor family; never a downgrade,
+    never another family, never a pre-release."""
+    POLICY = "newer_patch_same_family"
+
+    def select(self, requested, installed, policy=POLICY):
+        return uw.select_editor_version(requested, installed, policy)[0]
+
+    def test_exact_is_preferred_even_when_newer_patches_are_installed(self):
+        self.assertEqual(self.select("6000.3.7f1", ["6000.3.31f1", "6000.3.7f1", "6000.3.12f1"]), "6000.3.7f1")
+
+    def test_the_closest_newer_stable_patch_is_chosen(self):
+        self.assertEqual(self.select("6000.3.7f1", ["6000.3.31f1", "6000.3.12f1", "6000.3.9f1"]), "6000.3.9f1")
+        self.assertEqual(self.select("6000.3.7f1", ["6000.3.31f1"]), "6000.3.31f1")                  # the author's P02 situation
+
+    def test_ordering_is_numeric_not_lexicographic(self):
+        self.assertEqual(self.select("6000.3.7f1", ["6000.3.31f1", "6000.3.10f1"]), "6000.3.10f1")  # '10' < '31' but '10' < '7' as strings
+
+    def test_never_downgrades(self):
+        version, reason = uw.select_editor_version("6000.3.7f1", ["6000.3.2f1", "6000.3.6f1"], self.POLICY)
+        self.assertIsNone(version)
+        self.assertIn("never downgraded", reason)
+        self.assertIn("6000.3.6f1", reason)
+
+    def test_never_crosses_version_families(self):
+        for other in ("6000.4.1f1", "6000.2.20f1", "6000.0.60f1", "2022.3.60f1", "6001.3.9f1"):
+            self.assertIsNone(self.select("6000.3.7f1", [other]), other)
+
+    def test_pre_release_and_hotfix_builds_are_never_substituted_in(self):
+        self.assertIsNone(self.select("6000.3.7f1", ["6000.3.9b1", "6000.3.10a2", "6000.3.11p1", "6000.3.12c1"]))
+        self.assertEqual(self.select("6000.3.7f1", ["6000.3.9b1", "6000.3.12f1"]), "6000.3.12f1")
+
+    def test_a_non_final_requested_version_only_matches_exactly(self):
+        self.assertIsNone(self.select("6000.3.0b5", ["6000.3.9f1"]))
+        self.assertEqual(self.select("6000.3.0b5", ["6000.3.0b5"]), "6000.3.0b5")
+
+    def test_an_unparseable_requested_version_only_matches_exactly(self):
+        self.assertIsNone(self.select("2019.x", ["2019.4.1f1"]))
+        self.assertEqual(self.select("weird", ["weird"]), "weird")
+
+    def test_exact_policy_never_substitutes(self):
+        version, reason = uw.select_editor_version("6000.3.7f1", ["6000.3.31f1"], "exact")
+        self.assertIsNone(version)
+        self.assertIn("exact", reason)
+
+    def test_a_newer_build_of_the_same_patch_counts_as_newer(self):
+        self.assertEqual(self.select("6000.3.7f1", ["6000.3.7f2"]), "6000.3.7f2")
+
+    def test_resolution_reports_requested_actual_reason_and_family_evidence(self):
+        for v in ("6000.3.31f1", "6000.3.2f1", "6000.4.1f1"):
+            write(os.path.join(self.tmp, "Hub", v, "Unity"), "")
+        write(os.path.join(self.tmp, "Hub", "6000.3.40f1", "NotTheEditor"), "")          # directory without the binary: not installed
+        os.makedirs(os.path.join(self.tmp, "Hub", "6000.3.31f1.bak"))                    # not a version directory
+        r = uw.resolve_editor("6000.3.7f1", {"editor_path_template": os.path.join(self.tmp, "Hub", "{version}", "Unity")})
+        self.assertEqual((r.version, r.actual_version, r.substituted), ("6000.3.7f1", "6000.3.31f1", True))
+        self.assertEqual(r.path, os.path.join(self.tmp, "Hub", "6000.3.31f1", "Unity"))
+        self.assertEqual(r.installed_in_family, ["6000.3.2f1", "6000.3.31f1"])
+        self.assertIn("closest newer stable patch", r.reason)
+
+    def test_explicit_editors_take_part_in_the_selection(self):
+        exe = write(os.path.join(self.tmp, "custom", "Unity"), "")
+        r = uw.resolve_editor("6000.3.7f1", {"editors": {"6000.3.31f1": exe}, "editor_path_template": os.path.join(self.tmp, "none", "{version}")})
+        self.assertEqual((r.actual_version, r.source, r.substituted), ("6000.3.31f1", "editors", True))
+
+    def test_unresolved_resolution_has_no_path_and_a_reason(self):
+        write(os.path.join(self.tmp, "Hub", "6000.4.1f1", "Unity"), "")
+        r = uw.resolve_editor("6000.3.7f1", {"editor_path_template": os.path.join(self.tmp, "Hub", "{version}", "Unity")})
+        self.assertIsNone(r.path)
+        self.assertIsNone(r.actual_version)
+        self.assertIn("other families are never used", r.reason)
+
+    def test_invalid_policy_is_rejected(self):
+        with self.assertRaises(uw.UnityFailure) as ctx:
+            uw.resolve_editor("6000.3.7f1", {"version_policy": "closest"})
+        self.assertEqual(ctx.exception.category, "unity_config_invalid")
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -297,8 +375,8 @@ class CleanCheckout(TempDir):
 class FakeEditor:
     """Stands in for subprocess.run of the Unity Editor: records the call and (optionally) generates the solution like SyncSolution."""
 
-    def __init__(self, exit_code=0, generate=True, missing_project=False, timeout=False):
-        self.exit_code, self.generate, self.missing_project, self.timeout = exit_code, generate, missing_project, timeout
+    def __init__(self, exit_code=0, generate=True, missing_project=False, timeout=False, reported=None):
+        self.exit_code, self.generate, self.missing_project, self.timeout, self.reported = exit_code, generate, missing_project, timeout, reported
         self.calls = []
 
     def __call__(self, command, **kw):
@@ -306,7 +384,8 @@ class FakeEditor:
         if self.timeout:
             raise subprocess.TimeoutExpired(command, kw["timeout"])
         root = command[command.index("-projectPath") + 1]
-        write(command[command.index("-logFile") + 1], "Unity batchmode log\nExiting batchmode successfully now!\n")
+        header = f"Unity Editor version:    {self.reported} (abcdef123456)\n" if self.reported else ""
+        write(command[command.index("-logFile") + 1], header + "Unity batchmode log\nExiting batchmode successfully now!\n")
         if self.generate and self.exit_code == 0:
             name = os.path.basename(root)
             write(os.path.join(root, "Assembly-CSharp.csproj"), "<Project/>")
@@ -436,6 +515,60 @@ class PrepareUnity(TempDir):
             self.prepare(FakeEditor(), cfg={"editors": {}, "editor_path_template": os.path.join(self.tmp, "none", "{version}")})
         self.assertEqual(ctx.exception.category, "unity_editor_not_installed")
         self.assertIn("6000.1.15f1", ctx.exception.message)
+
+    def hub(self, *versions):
+        for v in versions:
+            write(os.path.join(self.tmp, "Hub2", v, "Unity"), "")
+        return {"editor_path_template": os.path.join(self.tmp, "Hub2", "{version}", "Unity")}
+
+    def test_exact_version_is_recorded_as_not_substituted(self):
+        g = self.prepare(FakeEditor(reported="6000.1.15f1")).generation["unity"]
+        self.assertEqual((g["requested_version"], g["actual_version"], g["version_substituted"]), ("6000.1.15f1", "6000.1.15f1", False))
+        self.assertEqual(g["editor_reported_version"], "6000.1.15f1")
+        self.assertEqual(g["warnings"], [])
+
+    def test_patch_substitution_is_recorded_and_runs_the_substituted_editor_without_enabling_the_fallback(self):
+        fake = FakeEditor(reported="6000.1.31f1")
+        called = []
+        out = self.prepare(fake, cfg=self.hub("6000.1.31f1", "6000.1.2f1", "6000.2.1f1"), synthetic=lambda r: called.append(r))
+        g = out.generation
+        u = g["unity"]
+        self.assertEqual((u["requested_version"], u["actual_version"], u["version_substituted"]), ("6000.1.15f1", "6000.1.31f1", True))
+        self.assertEqual(u["version"], "6000.1.15f1")                                     # the project's own request stays what ProjectVersion.txt says
+        self.assertIn("closest newer stable patch", u["version_selection_reason"])
+        self.assertEqual(u["version_policy"], "newer_patch_same_family")
+        self.assertEqual(u["installed_in_requested_family"], ["6000.1.2f1", "6000.1.31f1"])
+        self.assertTrue(any("substituted" in w and "6000.1.15f1" in w and "6000.1.31f1" in w for w in u["warnings"]))
+        self.assertEqual(os.path.dirname(fake.calls[0][0][0]), os.path.join(self.tmp, "Hub2", "6000.1.31f1"))
+        self.assertEqual(g["strategy"], "unity_editor_sync")
+        self.assertEqual(g["fallback"], {"policy": "none", "used": False, "reason": None})
+        self.assertFalse(g["degraded"])
+        self.assertEqual(called, [])
+
+    def test_no_usable_patch_fails_and_never_enables_the_synthetic_generator(self):
+        called = []
+        for installed in (("6000.2.9f1", "6000.1.2f1"), ()):                              # other family + older patch only / nothing
+            with self.assertRaises(uw.UnityFailure) as ctx:
+                self.prepare(FakeEditor(), cfg=self.hub(*installed), synthetic=lambda r: called.append(r))
+            self.assertEqual(ctx.exception.category, "unity_editor_not_installed")
+            u = ctx.exception.generation["unity"]
+            self.assertEqual((u["requested_version"], u["actual_version"], u["version_substituted"]), ("6000.1.15f1", None, False))
+            self.assertFalse(ctx.exception.generation["fallback"]["used"])
+        self.assertEqual(called, [])
+
+    def test_exact_policy_refuses_a_newer_patch(self):
+        with self.assertRaises(uw.UnityFailure) as ctx:
+            self.prepare(FakeEditor(), cfg={**self.hub("6000.1.31f1"), "version_policy": "exact"})
+        self.assertEqual(ctx.exception.category, "unity_editor_not_installed")
+
+    def test_substitution_with_fallback_synthetic_still_prefers_the_editor_and_is_not_degraded(self):
+        out = self.prepare(FakeEditor(), cfg={**self.hub("6000.1.31f1"), "fallback": "synthetic"}, synthetic=lambda r: self.fail("must not be used"))
+        self.assertEqual(out.generation["strategy"], "unity_editor_sync")
+        self.assertFalse(out.generation["degraded"])
+
+    def test_a_mismatch_between_the_editors_own_version_report_and_the_selection_is_flagged(self):
+        u = self.prepare(FakeEditor(reported="6000.1.99f1")).generation["unity"]
+        self.assertTrue(any("reports version 6000.1.99f1" in w for w in u["warnings"]))
 
     def test_timeout_is_recorded(self):
         with self.assertRaises(uw.UnityFailure) as ctx:

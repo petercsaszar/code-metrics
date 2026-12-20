@@ -15,7 +15,7 @@ Status: **pilot prepared, NOT run** (the sandbox cannot reach the course GitLab)
 |---|---|
 | Machine | .NET SDK 8 (the pilot machine used **8.0.428**; analyzer `net8.0`, Roslyn **5.6.0**; student projects may need others — the helper installs missing SDKs only if `DOTNET_INSTALL_SCRIPT` exists, otherwise it warns and continues), Python ≥ 3.10 (3.11+ recommended; `pip install tzdata` on Windows), git, ~2 GB free per project clone, network to GitLab and NuGet. Docker is **not** required for the pilot (the Docker orchestrator is not used; see `RESEARCH_AUDIT.md`). |
 | MSBuild | `analyzer.msbuild_path` = the **.NET 8 SDK directory** (contains `MSBuild.dll`, e.g. `C:/Program Files/dotnet/sdk/8.0.428`). Select it explicitly; `preflight` warns when it is unset (instance selection is part of the Roslyn issue 82931 failure seen on Unity solutions). |
-| Unity (only for Unity projects) | **The exact Unity Editor version of every Unity snapshot** (`ProjectSettings/ProjectVersion.txt`; the validated pilot project needed 6000.1.15f1), installed via Unity Hub, licensed on the machine; set `unity.editor_path_template` (or `unity.editors`). A missing version is a recorded failure (`unity_editor_not_installed`), never a substitution by a nearby version. Run Unity snapshots with `--workers 1` (the first import of a project takes minutes and Editors compete for the licence). |
+| Unity (only for Unity projects) | The Unity Editor for every Unity snapshot (`ProjectSettings/ProjectVersion.txt`; P01 needed 6000.1.15f1, P02 needs 6000.3.7f1), installed via Unity Hub and licensed on the machine; set `unity.editor_path_template` (or `unity.editors`). **Selection (`unity.version_policy`, default `newer_patch_same_family`)**: the exact version if installed, otherwise the closest newer stable patch of the same major.minor family (6000.3.7f1 → 6000.3.31f1); never a downgrade, never another family, never a beta; `exact` disables it. Substitutions are recorded (requested/actual/reason) and are a threat to validity (`THREATS_TO_VALIDITY.md` T-U1). No usable Editor ⇒ recorded failure (`unity_editor_not_installed`), never synthetic generation. Run Unity snapshots with `--workers 1` (the first import of a project takes minutes and Editors compete for the licence). |
 | GitLab | API base URL (`…/api/v4`), a token with `read_api` + `read_repository` in the **environment variable `GITLAB_TOKEN`** (never in files/args), the group id. |
 | Projects | 5–10 GitLab project ids. Criteria: ≥ 1 project each of WPF, Avalonia, Unity, Godot, MonoGame (as available); all three milestones present (`candidates` shows it); include **one project with known compile problems** and **one with a missing milestone** to exercise failure accounting; mix of project sizes; different groups. **Decision for you:** the ids. |
 | Milestone titles | The shipped regexes follow the title variants in `config.example.yml` (Prototípus/Prototype I, II; Kész termék/Final product; Mérföldkő II–IV). Adjust if the real titles differ — `plan` reports every mismatch. |
@@ -27,7 +27,7 @@ Status: **pilot prepared, NOT run** (the sandbox cannot reach the course GitLab)
 git fetch origin claude/peaceful-allen-9ozqix && git checkout claude/peaceful-allen-9ozqix && git rev-parse HEAD
 ```
 ```bash
-# 1. build + verify the instrument (expect: 203 C# tests, 119 Python tests, all passing; the Python integration tests need the Release build)
+# 1. build + verify the instrument (expect: 203 C# tests, 159 Python tests, all passing; the Python integration tests need the Release build)
 dotnet build CodeMetricsAnalyzer/CodeMetricsAnalyzer.sln -c Release
 dotnet test  CodeMetricsAnalyzer/CodeMetricsAnalyzer.sln
 pip install -r bulk_analyzer/requirements.txt tzdata
@@ -62,6 +62,30 @@ python -m bulk_analyzer.batch_runner report --config experiment.yml
 python -m bulk_analyzer.offline_calibration --runs results/<experiment_id>/raw --out results/<experiment_id>/derived/calibration --skip-reused
 ```
 
+## 3b. Continuing the pilot without mixing pipeline versions (since 2026-12-20)
+Every `run.json` now records the pipeline identity (commit, dirty flag, workflow hash). Results may be pooled only if these are identical, and `run` enforces it. **Every new commit — also documentation-only — is a new pipeline version**, so the experiment you started with an earlier commit cannot be continued; this is intended.
+
+**Recommended (clean): a new experiment id for the whole pilot; the previous one stays untouched as evidence.**
+```bash
+# 1. the pipeline version you will use: the pushed branch tip, clean tree (a dirty tree is recorded as a different pipeline)
+git fetch origin claude/peaceful-allen-9ozqix && git checkout claude/peaceful-allen-9ozqix && git pull --ff-only
+git status --porcelain            # must print nothing
+git rev-parse HEAD                # note it; it is recorded in manifest.json and every run.json
+dotnet build CodeMetricsAnalyzer/CodeMetricsAnalyzer.sln -c Release
+python -m unittest discover -s bulk_analyzer/tests -t .      # expect 159 tests OK
+```
+```bash
+# 2. experiment.yml: copy your previous one, change ONLY experiment_id (e.g. pilot-2026-12-r3) and add the new unity.version_policy line
+#    (keep: unity.fallback: none, the same projects, milestones, timezone, analyzer.msbuild_path, editor_path_template). Do not edit anything else.
+python -m bulk_analyzer.batch_runner preflight --config experiment.yml     # expect an 'info' line listing your installed Editors (e.g. 6000.3.31f1)
+python -m bulk_analyzer.batch_runner plan      --config experiment.yml     # compare the commits with the previous experiment's selection/*.json
+python -m bulk_analyzer.batch_runner run       --config experiment.yml --workers 1
+python -m bulk_analyzer.batch_runner report    --config experiment.yml     # expect NO "mixed pipeline" warning; P02 rows: unity_version_substituted=True
+```
+* **Interrupted run:** repeat the same `run` command with the same checkout (same commit, clean tree): it resumes. If you changed the checkout in between, `run` refuses and prints which snapshots came from another pipeline.
+* **Reusing finished runs of the previous experiment** (e.g. P01) is *not* supported without mixing. `--allow-mixed-pipeline` exists, writes an override record into the manifest and the report then warns; such results must not be pooled. The P01/M3 equality you verified (5 projects, 0 errors, 443/71 entities, 124 diagnostics) is the acceptance check: the new experiment must reproduce it, which also shows that the pipeline change did not alter an exact-version snapshot.
+* Never pool across experiment ids unless `manifest.environment.analyzer_repository_commit`, `dirty` and `workflow_sha256` of both are identical.
+
 ## 4. Expected outputs (`results/<experiment_id>/`, see `DATA_DICTIONARY.md`)
 `manifest.json` · `selection/<label>.json` · `raw/<label>/<M1|M2|M3>/{metrics.json,diagnostics.xml,run.json}` · `private/id_map.json` (never publish) · `derived/accounting.csv` (**one row per configured project × milestone**, 3 × #projects rows; statuses `complete|partial|failed|not_selected|not_run`; column `integrity`) · `derived/calibration/{threshold_sweep.csv,distribution_summary.json,run_accounting.csv}`.
 
@@ -88,4 +112,5 @@ Same commands with the full project list and a **new `experiment_id`** (the mani
 * A Unity repository with several Unity projects: only the shallowest is analysed; the others are listed in `generation.unity.other_unity_projects_ignored`.
 * Editor-generated solutions contain Unity's own assemblies (`Assembly-CSharp`, `Assembly-CSharp-Editor`, asmdef projects, possibly package projects): which of them count as "student code" is **not** filtered here (same as the manual P01/M3 run: 5 projects); compare per-project summaries in `run.json.metrics_summary` before pooling.
 * Not covered at all: Godot/MonoGame specifics beyond the generic `.sln` path, LFS-stored assets (git-lfs would need its own credential handling — none is provided to child processes).
-* Version-controlled `*.sln/*.csproj` in the Unity project root are kept (as in the validated manual run). If the Editor leaves a committed solution untouched it is still analysed, with a warning in `generation.unity.warnings` / `accounting.csv`; check those rows against the editor-generated expectation before pooling.
+* Version-controlled `*.sln/*.csproj` in the Unity project root are kept (as in the validated manual run). If the Editor leaves a committed solution untouched it is still analysed, with a warning in `generation.unity.warnings` / `accounting.csv`; check those rows against the editor-generated expectation before pooling.* **Patch substitution** (T-U1): a substituted Editor patch can change the generated projects (defines, references) and therefore possibly measured values; filter/report `unity_version_substituted` and run pooled analyses with and without those snapshots. The Editor may also upgrade `ProjectSettings/ProjectVersion.txt` and, in principle, rewrite `.cs` files in the **local** copy (student repositories are never modified; pushing from the clones is disabled); this is recorded in `generation.working_copy` and flagged for `.cs` files.
+
